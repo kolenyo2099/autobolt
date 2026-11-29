@@ -8,3 +8,5 @@ public/ort/
 public/models/*.onnx
 public/models/*.onnx_data*
 public/models/qwen*/
+data/
+*.jsonl

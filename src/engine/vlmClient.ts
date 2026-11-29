@@ -1,6 +1,18 @@
-import type { VlmModelId, VlmModelSpec, VlmProgress, VlmResult } from './types';
+import type { LoraPackSelection, VlmModelId, VlmModelSpec, VlmProgress, VlmResult } from './types';
 
 export const VLM_MODEL_SPECS: ReadonlyArray<VlmModelSpec> = [
+  {
+    id: 'geoagent-v4',
+    label: 'GeoAgent v4 2B Q4F16 (Compact + Micro-LoRA)',
+    repoId: 'kolenyo/GeoAgent-Qwen3-VL-2B-ONNX',
+    approxSizeLabel: '~1.17 GB',
+    enableThinkingFlag: false,
+    fixedDtype: 'q4f16',
+    supportsLoraPacks: true,
+    loraRepoBase: 'https://huggingface.co/kolenyo/GeoAgent-Qwen3-VL-2B-ONNX/resolve/main',
+    loraPackSizeLabel: '~15 MB',
+    notes: 'AutoBolt v4 distilled 2B Q4F16 base with A/B-verified ~15 MB regional Micro-LoRA heads (WebGPU)',
+  },
   {
     id: 'qwen35-0.8b',
     label: 'Qwen3.5 0.8B Q4F16',
@@ -24,6 +36,18 @@ export const VLM_MODEL_SPECS: ReadonlyArray<VlmModelSpec> = [
     approxSizeLabel: '~1.51 GB',
     enableThinkingFlag: true,
     notes: 'Highest visual & OCR accuracy within browser memory limits',
+  },
+  {
+    id: 'geoagent-3b',
+    label: 'GeoAgent 3B Q4F16 (Distilled)',
+    repoId: 'kolenyo/GeoAgent-Qwen2.5-VL-3B-ONNX',
+    approxSizeLabel: '~2.34 GB',
+    enableThinkingFlag: false,
+    fixedDtype: 'q4f16',
+    supportsLoraPacks: true,
+    loraRepoBase: 'https://huggingface.co/kolenyo/GeoAgent-Qwen2.5-VL-3B-ONNX/resolve/main',
+    loraPackSizeLabel: '~20 MB',
+    notes: 'Distilled from GeoAgent 7B + GeoSeek for sub-national geolocation reasoning (WebGPU)',
   },
 ];
 
@@ -101,6 +125,10 @@ export class VlmClient {
     height: number;
     contextLeadSummary?: string;
     isRoiCrop?: boolean;
+    lockedRegion?: string;
+    loraPack?: LoraPackSelection;
+    /** Confident retrieval country, used by 'auto' to pick a regional pack when nothing is locked. */
+    packCountryHint?: string;
   }): Promise<VlmResult> {
     const copy = new Uint8ClampedArray(params.imageData);
     return this.call(
@@ -112,6 +140,9 @@ export class VlmClient {
         height: params.height,
         contextLeadSummary: params.contextLeadSummary,
         isRoiCrop: Boolean(params.isRoiCrop),
+        lockedRegion: params.lockedRegion,
+        loraPack: params.loraPack ?? 'auto',
+        packCountryHint: params.packCountryHint,
       },
       [copy.buffer],
     );

@@ -7,9 +7,7 @@ const rootDir = path.resolve(__dirname, '..');
 const distDir = path.join(rootDir, 'dist');
 const distOrtDir = path.join(distDir, 'ort');
 const distModelsDir = path.join(distDir, 'models');
-const chunksDir = path.join(distModelsDir, 'chunks');
 
-const CHUNK_SIZE = 40 * 1024 * 1024; // 40 MiB
 const MAX_GITHUB_PAGES_FILE = 48 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 950 * 1024 * 1024;
 
@@ -33,37 +31,10 @@ if (fs.existsSync(distOrtDir)) {
   console.log(`[prepare-pages-dist] Trimmed ${removed} unused WASM files from dist/ort/`);
 }
 
-// 2. Split any ONNX file > 40 MiB into 40 MiB parts + .manifest.json
-fs.mkdirSync(chunksDir, { recursive: true });
+// 2. ONNX models are served from Hugging Face (kolenyo/autobolt-models), not Pages: drop them from dist/
 if (fs.existsSync(distModelsDir)) {
   for (const name of fs.readdirSync(distModelsDir)) {
-    if (!name.endsWith('.onnx')) continue;
-    const fullPath = path.join(distModelsDir, name);
-    const stat = fs.statSync(fullPath);
-    if (!stat.isFile() || stat.size <= CHUNK_SIZE) continue;
-
-    const buf = fs.readFileSync(fullPath);
-    const parts = [];
-    let offset = 0;
-    let index = 0;
-    while (offset < buf.length) {
-      const end = Math.min(offset + CHUNK_SIZE, buf.length);
-      const partName = `${name}.part${String(index).padStart(2, '0')}`;
-      fs.writeFileSync(path.join(chunksDir, partName), buf.subarray(offset, end));
-      parts.push(`models/chunks/${partName}`);
-      offset = end;
-      index++;
-    }
-
-    const manifestPath = path.join(distModelsDir, `${name}.manifest.json`);
-    fs.writeFileSync(
-      manifestPath,
-      JSON.stringify({ totalBytes: buf.length, parts }, null, 2),
-    );
-    fs.rmSync(fullPath, { force: true });
-    console.log(
-      `[prepare-pages-dist] Split ${name} (${(buf.length / 1048576).toFixed(1)} MB) into ${parts.length} parts`,
-    );
+    if (name.endsWith('.onnx')) fs.rmSync(path.join(distModelsDir, name), { force: true });
   }
 }
 

@@ -21,22 +21,79 @@ function createWorkCanvas(width: number, height: number): {
   return { canvas, ctx };
 }
 
-function rgbaToClipTensor(data: Uint8ClampedArray, size: number): Float32Array {
+
+// Pillow-style antialiased bicubic resample (what StreetCLIP/CLIPProcessor saw in training). Canvas drawImage
+// downscaling differs enough to cost ~80 km median geocell error on the held-out test (EXPERIMENT_LOG.md §8).
+function bicubic(x: number): number {
+  const a = -0.5;
+  x = Math.abs(x);
+  if (x < 1) return ((a + 2) * x - (a + 3)) * x * x + 1;
+  if (x < 2) return (((x - 5) * x + 8) * x - 4) * a;
+  return 0;
+}
+
+/** 1-D resample of `lines` RGB lines; `step`/`lineStep` are element offsets between pixels / lines. */
+function resampleAxis(
+  src: Float32Array, inLen: number, outLen: number, lines: number,
+  step: number, lineStep: number, outStep: number, outLineStep: number,
+): Float32Array {
+  const scale = inLen / outLen;
+  const fs = Math.max(scale, 1);
+  const support = 2 * fs;
+  const out = new Float32Array(lines * outLen * 3);
+  for (let o = 0; o < outLen; o++) {
+    const center = (o + 0.5) * scale;
+    const lo = Math.max(0, Math.floor(center - support + 0.5));
+    const hi = Math.min(inLen, Math.floor(center + support + 0.5));
+    const w = new Float32Array(hi - lo);
+    let sum = 0;
+    for (let i = lo; i < hi; i++) sum += w[i - lo] = bicubic((i - center + 0.5) / fs);
+    for (let l = 0; l < lines; l++) {
+      for (let c = 0; c < 3; c++) {
+        let acc = 0;
+        for (let i = lo; i < hi; i++) acc += w[i - lo] * src[l * lineStep + i * step + c];
+        // Pillow rounds and clips to uint8 after each pass
+        out[l * outLineStep + o * outStep + c] = Math.min(255, Math.max(0, Math.round(acc / sum)));
+      }
+    }
+  }
+  return out;
+}
+
+/** Source rect of `bitmap` resized to outW x outH, as interleaved RGB floats (0-255). */
+function resampleRegion(
+  bitmap: ImageBitmap, sx: number, sy: number, sw: number, sh: number, outW: number, outH: number,
+): Float32Array {
+  // ponytail: big photos are first pre-reduced by canvas to 4x the target (like Pillow's reducing_gap),
+  // so a 12 MP phone photo costs ~1/10 the time; the exact bicubic pass still does the final resample.
+  const pre = Math.min(1, (4 * Math.max(outW, outH)) / Math.max(sw, sh));
+  const iw = Math.max(outW, Math.round(sw * pre));
+  const ih = Math.max(outH, Math.round(sh * pre));
+  const { ctx } = createWorkCanvas(iw, ih);
+  ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, iw, ih);
+  const rgba = ctx.getImageData(0, 0, iw, ih).data;
+  [sw, sh] = [iw, ih];
+  const rgb = new Float32Array(sw * sh * 3);
+  for (let i = 0, p = 0; i < sw * sh; i++, p += 4) {
+    rgb[i * 3] = rgba[p];
+    rgb[i * 3 + 1] = rgba[p + 1];
+    rgb[i * 3 + 2] = rgba[p + 2];
+  }
+  // horizontal: sh lines of sw px -> sh lines of outW px; vertical: outW columns of sh px -> outH px
+  const h = resampleAxis(rgb, sw, outW, sh, 3, sw * 3, 3, outW * 3);
+  return resampleAxis(h, sh, outH, outW, outW * 3, 3, outW * 3, 3);
+}
+
+/** size x size window at (offsetX, offsetY) of an interleaved RGB image of width `w`, normalized NCHW. */
+function cropToClipTensor(rgb: Float32Array, w: number, offsetX: number, offsetY: number, size: number): Float32Array {
   const hw = size * size;
   const out = new Float32Array(3 * hw);
-  const inv255 = 1 / 255;
-
-  const meanR = CLIP_MEAN[0];
-  const meanG = CLIP_MEAN[1];
-  const meanB = CLIP_MEAN[2];
-  const invStdR = 1 / CLIP_STD[0];
-  const invStdG = 1 / CLIP_STD[1];
-  const invStdB = 1 / CLIP_STD[2];
-
-  for (let i = 0, p = 0; i < hw; i++, p += 4) {
-    out[i] = (data[p] * inv255 - meanR) * invStdR;
-    out[hw + i] = (data[p + 1] * inv255 - meanG) * invStdG;
-    out[2 * hw + i] = (data[p + 2] * inv255 - meanB) * invStdB;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const p = ((y + offsetY) * w + (x + offsetX)) * 3;
+      const i = y * size + x;
+      for (let c = 0; c < 3; c++) out[c * hw + i] = (rgb[p + c] / 255 - CLIP_MEAN[c]) / CLIP_STD[c];
+    }
   }
   return out;
 }
@@ -49,16 +106,12 @@ function rgbaToClipTensor(data: Uint8ClampedArray, size: number): Float32Array {
  */
 export function preprocessCenterCrop(bitmap: ImageBitmap, size = CLIP_SIZE): Float32Array {
   const { width, height } = bitmap;
-  const scale = size / Math.min(width, height);
-  const scaledW = Math.round(width * scale);
-  const scaledH = Math.round(height * scale);
-  const offsetX = Math.floor((scaledW - size) / 2);
-  const offsetY = Math.floor((scaledH - size) / 2);
-
-  const { ctx } = createWorkCanvas(size, size);
-  ctx.drawImage(bitmap, -offsetX, -offsetY, scaledW, scaledH);
-  const imageData = ctx.getImageData(0, 0, size, size);
-  return rgbaToClipTensor(imageData.data, size);
+  const short = Math.min(width, height);
+  // HF get_resize_output_image_size: short side = size, long side truncated
+  const scaledW = width <= height ? size : Math.floor((size * width) / short);
+  const scaledH = height < width ? size : Math.floor((size * height) / short);
+  const rgb = resampleRegion(bitmap, 0, 0, width, height, scaledW, scaledH);
+  return cropToClipTensor(rgb, scaledW, Math.floor((scaledW - size) / 2), Math.floor((scaledH - size) / 2), size);
 }
 
 /**
@@ -71,21 +124,16 @@ export function preprocessMultiCrop(bitmap: ImageBitmap, size = CLIP_SIZE): Floa
     return [preprocessCenterCrop(bitmap, size)];
   }
 
-  const scale = size / Math.min(width, height);
-  const scaledW = Math.round(width * scale);
-  const scaledH = Math.round(height * scale);
-  const { ctx } = createWorkCanvas(size, size);
+  const short = Math.min(width, height);
+  const scaledW = width <= height ? size : Math.floor((size * width) / short);
+  const scaledH = height < width ? size : Math.floor((size * height) / short);
+  const rgb = resampleRegion(bitmap, 0, 0, width, height, scaledW, scaledH);
 
   const crops: Float32Array[] = [];
-  const positions = [0, 0.5, 1];
-
-  for (const t of positions) {
-    ctx.clearRect(0, 0, size, size);
+  for (const t of [0, 0.5, 1]) {
     const offsetX = scaledW > size ? Math.round((scaledW - size) * t) : 0;
     const offsetY = scaledH > size ? Math.round((scaledH - size) * t) : 0;
-    ctx.drawImage(bitmap, -offsetX, -offsetY, scaledW, scaledH);
-    const imageData = ctx.getImageData(0, 0, size, size);
-    crops.push(rgbaToClipTensor(imageData.data, size));
+    crops.push(cropToClipTensor(rgb, scaledW, offsetX, offsetY, size));
   }
 
   return crops;
@@ -105,16 +153,11 @@ export function preprocessRoiCrop(
   const sw = Math.max(8, Math.min(bitmap.width - sx, Math.round(roi.w * bitmap.width)));
   const sh = Math.max(8, Math.min(bitmap.height - sy, Math.round(roi.h * bitmap.height)));
 
-  const scale = size / Math.min(sw, sh);
-  const scaledW = Math.round(sw * scale);
-  const scaledH = Math.round(sh * scale);
-  const offsetX = Math.floor((scaledW - size) / 2);
-  const offsetY = Math.floor((scaledH - size) / 2);
-
-  const { ctx } = createWorkCanvas(size, size);
-  ctx.drawImage(bitmap, sx, sy, sw, sh, -offsetX, -offsetY, scaledW, scaledH);
-  const imageData = ctx.getImageData(0, 0, size, size);
-  return rgbaToClipTensor(imageData.data, size);
+  const short = Math.min(sw, sh);
+  const scaledW = Math.max(size, sw <= sh ? size : Math.floor((size * sw) / short));
+  const scaledH = Math.max(size, sh < sw ? size : Math.floor((size * sh) / short));
+  const rgb = resampleRegion(bitmap, sx, sy, sw, sh, scaledW, scaledH);
+  return cropToClipTensor(rgb, scaledW, Math.floor((scaledW - size) / 2), Math.floor((scaledH - size) / 2), size);
 }
 
 /**

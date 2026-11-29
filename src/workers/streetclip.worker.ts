@@ -11,8 +11,10 @@ import {
 import {
   decodeFloat16Array,
   l2Normalize,
+  scoreGeoClipGrid,
   scoreImageEmbedding,
   scoreOsv5mOutputs,
+  scoreRegionalGazetteer,
   scoreWithTemperature,
 } from '../engine/scoring';
 import type {
@@ -22,8 +24,13 @@ import type {
   BackendMode,
   CustomProbeResult,
   EngineSource,
+  VisionPrecision,
+  GeoClipScanResult,
   LeadsCatalog,
   LoadProgress,
+  RegionFilter,
+  RegionalGazetteerPackMeta,
+  RegionalPackResult,
 } from '../engine/types';
 
 const CACHE_NAME = 'streetclip-lens-v1';
@@ -45,6 +52,7 @@ interface InitRequest {
   id: number;
   engineSource: EngineSource;
   backendMode: BackendMode;
+  visionPrecision?: VisionPrecision;
   baseUrl?: string;
 }
 
@@ -54,6 +62,29 @@ interface AnalyzeRequest {
   crops336?: Float32Array[];
   crops224?: Float32Array[];
   mode: AnalysisMode;
+  regionFilter?: RegionFilter;
+}
+
+interface RescoreRequest {
+  type: 'rescore';
+  id: number;
+  regionFilter?: RegionFilter;
+}
+
+interface ScoreRegionalPackRequest {
+  type: 'scoreRegionalPack';
+  id: number;
+  imageEmbed: Float32Array;
+  packId: string;
+  countryCode?: string;
+}
+
+interface ScanGeoClipGridRequest {
+  type: 'scanGeoClipGrid';
+  id: number;
+  crops224: Float32Array[];
+  bounds: [number, number, number, number];
+  gridSide?: number;
 }
 
 interface CustomProbeRequest {
@@ -69,11 +100,20 @@ interface ClearCacheRequest {
   id: number;
 }
 
-type WorkerRequest = InitRequest | AnalyzeRequest | CustomProbeRequest | ClearCacheRequest;
+type WorkerRequest =
+  | InitRequest
+  | AnalyzeRequest
+  | RescoreRequest
+  | ScoreRegionalPackRequest
+  | ScanGeoClipGridRequest
+  | CustomProbeRequest
+  | ClearCacheRequest;
 
 let visionSession: ort.InferenceSession | null = null;
 let osv5mSession: ort.InferenceSession | null = null;
 let textSession: ort.InferenceSession | null = null;
+let geoclipVisionSession: ort.InferenceSession | null = null;
+let geoclipLocationSession: ort.InferenceSession | null = null;
 let tokenizer: PreTrainedTokenizer | null = null;
 let catalog: LeadsCatalog | null = null;
 let embeddingsF32: Float32Array | null = null;
@@ -84,6 +124,20 @@ let hfModel: any = null;
 let activeEngineSource: EngineSource = 'local-q4';
 let activeBackendMode: BackendMode = 'auto';
 let activeBackend: ActiveBackend = 'unknown';
+
+const regionalPackCache = new Map<
+  string,
+  { meta: RegionalGazetteerPackMeta; embeddingsF32: Float32Array }
+>();
+
+let lastRawAnalysis: {
+  engineSource: EngineSource;
+  mode: AnalysisMode;
+  cropCount: number;
+  imageEmbed: Float32Array | null;
+  osv5mLogits: Float32Array | null;
+  osv5mReg: Float32Array | null;
+} | null = null;
 
 function postProgress(progress: LoadProgress) {
   self.postMessage({ type: 'progress', progress });
@@ -182,98 +236,19 @@ async function fetchCachedArrayBuffer(
   return merged.buffer;
 }
 
-interface ChunkManifest {
-  totalBytes: number;
-  parts: string[];
-}
+// ONNX model files are served from Hugging Face in production (GitHub Pages has ~1 GB site and 100 GB/month
+// bandwidth limits); the dev server uses the local copies in public/models.
+const MODEL_CDN = 'https://huggingface.co/kolenyo/autobolt-models/resolve/main/';
 
-async function fetchCachedModelBuffer(
+function fetchCachedModelBuffer(
   modelRelPath: string,
   stage: LoadProgress['stage'],
   label: string,
 ): Promise<ArrayBuffer> {
-  const canonicalUrl = resolveAsset(modelRelPath);
-  const cache = 'caches' in self ? await caches.open(CACHE_NAME) : null;
-  if (cache) {
-    const cached = await cache.match(canonicalUrl);
-    if (cached) {
-      const buf = await cached.arrayBuffer();
-      postProgress({
-        stage,
-        message: `${label} (from browser cache)`,
-        loadedBytes: buf.byteLength,
-        totalBytes: buf.byteLength,
-        cached: true,
-      });
-      return buf;
-    }
-  }
-
-  // Probe for chunked manifest (used on GitHub Pages where files must stay < 100 MB)
-  let manifest: ChunkManifest | null = null;
-  try {
-    const mResp = await fetch(resolveAsset(`${modelRelPath}.manifest.json`));
-    if (mResp.ok) {
-      const parsed = (await mResp.json()) as ChunkManifest;
-      if (parsed && Array.isArray(parsed.parts) && parsed.parts.length > 0 && parsed.totalBytes > 0) {
-        manifest = parsed;
-      }
-    }
-  } catch {
-    // Fall back to direct monolithic fetch
-  }
-
-  if (!manifest) {
-    return fetchCachedArrayBuffer(canonicalUrl, stage, label);
-  }
-
-  const totalBytes = manifest.totalBytes;
-  const merged = new Uint8Array(totalBytes);
-  let offset = 0;
-  let lastEmit = 0;
-
-  for (const partPath of manifest.parts) {
-    const partResp = await fetch(resolveAsset(partPath));
-    if (!partResp.ok) {
-      throw new Error(`HTTP ${partResp.status} fetching ${partPath}`);
-    }
-    const reader = partResp.body?.getReader();
-    if (!reader) {
-      const chunk = new Uint8Array(await partResp.arrayBuffer());
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-      postProgress({ stage, message: label, loadedBytes: offset, totalBytes, cached: false });
-      continue;
-    }
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        merged.set(value, offset);
-        offset += value.byteLength;
-        const now = performance.now();
-        if (now - lastEmit > 110) {
-          lastEmit = now;
-          postProgress({ stage, message: label, loadedBytes: offset, totalBytes, cached: false });
-        }
-      }
-    }
-  }
-
-  postProgress({ stage, message: label, loadedBytes: offset, totalBytes, cached: false });
-
-  const finalBuf = offset === totalBytes ? merged.buffer : merged.buffer.slice(0, offset);
-  if (cache) {
-    await cache.put(
-      canonicalUrl,
-      new Response(finalBuf.slice(0), {
-        headers: { 'content-type': 'application/octet-stream' },
-      }),
-    );
-  }
-
-  return finalBuf;
+  const url = import.meta.env.PROD
+    ? MODEL_CDN + modelRelPath.replace(/^models\//, '')
+    : resolveAsset(modelRelPath);
+  return fetchCachedArrayBuffer(url, stage, label);
 }
 
 async function hasWebGpuAdapter(): Promise<boolean> {
@@ -398,6 +373,7 @@ async function initEngine(
   engineSource: EngineSource,
   backendMode: BackendMode,
   baseUrl?: string,
+  visionPrecision: VisionPrecision = 'q4',
 ): Promise<{ backend: ActiveBackend }> {
   if (baseUrl) {
     assetBaseUrl = baseUrl;
@@ -411,14 +387,15 @@ async function initEngine(
 
   if (engineSource === 'local-q4' || engineSource === 'dual-q4') {
     await ensureLeadsPack();
+    const q8 = visionPrecision === 'q8';
     const modelBytes = await fetchCachedModelBuffer(
-      'models/vision_q4.onnx',
+      q8 ? 'models/vision_q8.onnx' : 'models/vision_q4.onnx',
       'vision',
-      'Loading quantized StreetCLIP Vision Q4 encoder',
+      `Loading StreetCLIP Vision ${q8 ? '8-bit (high accuracy)' : '4-bit (compact)'} encoder`,
     );
     postProgress({
       stage: 'vision',
-      message: 'Compiling StreetCLIP Vision Q4 graph…',
+      message: `Compiling StreetCLIP Vision ${q8 ? '8-bit' : '4-bit'} graph…`,
       loadedBytes: modelBytes.byteLength,
       totalBytes: modelBytes.byteLength,
     });
@@ -600,6 +577,66 @@ async function runOsv5mCrops(
   return { classLogits: logitsAccum, regOffsets: regAccum };
 }
 
+function buildScoreResult(
+  raw: NonNullable<typeof lastRawAnalysis>,
+  latencyMs: number,
+  regionFilter?: RegionFilter,
+): AnalysisResult {
+  if (!catalog) throw new Error('Catalog not loaded');
+
+  if (raw.engineSource === 'osv5m-q4') {
+    if (!raw.osv5mLogits || !raw.osv5mReg || !osv5mQuadtreeF32) {
+      throw new Error('Missing OSV-5M raw outputs');
+    }
+    return scoreOsv5mOutputs(raw.osv5mLogits, raw.osv5mReg, osv5mQuadtreeF32, catalog, {
+      latencyMs,
+      cropCount: raw.cropCount,
+      mode: raw.mode,
+      backend: activeBackend,
+      regionFilter,
+    });
+  }
+
+  if (!embeddingsF32 || !raw.imageEmbed) {
+    throw new Error('StreetCLIP embeddings missing');
+  }
+
+  if (raw.engineSource === 'dual-q4') {
+    if (!raw.osv5mLogits || !raw.osv5mReg || !osv5mQuadtreeF32) {
+      throw new Error('Missing OSV-5M raw outputs for Dual mode');
+    }
+    const osvRes = scoreOsv5mOutputs(raw.osv5mLogits, raw.osv5mReg, osv5mQuadtreeF32, catalog, {
+      latencyMs,
+      cropCount: raw.cropCount,
+      mode: raw.mode,
+      backend: activeBackend,
+      regionFilter,
+    });
+    return scoreImageEmbedding(raw.imageEmbed, catalog, embeddingsF32, {
+      engineSource: raw.engineSource,
+      latencyMs,
+      cropCount: raw.cropCount,
+      mode: raw.mode,
+      backend: activeBackend,
+      geocellHead: geocellHeadF32,
+      geocellCoords: geocellCoordsF32,
+      osv5mOverride: osvRes.geocell,
+      regionFilter,
+    });
+  }
+
+  return scoreImageEmbedding(raw.imageEmbed, catalog, embeddingsF32, {
+    engineSource: raw.engineSource,
+    latencyMs,
+    cropCount: raw.cropCount,
+    mode: raw.mode,
+    backend: activeBackend,
+    geocellHead: geocellHeadF32,
+    geocellCoords: geocellCoordsF32,
+    regionFilter,
+  });
+}
+
 async function handleAnalyze(req: AnalyzeRequest): Promise<AnalysisResult> {
   if (!catalog) {
     throw new Error('Catalog not loaded');
@@ -611,13 +648,15 @@ async function handleAnalyze(req: AnalyzeRequest): Promise<AnalysisResult> {
       throw new Error('Missing 224x224 crops or OSV-5M quadtree');
     }
     const { classLogits, regOffsets } = await runOsv5mCrops(req.crops224);
-    const latencyMs = performance.now() - t0;
-    return scoreOsv5mOutputs(classLogits, regOffsets, osv5mQuadtreeF32, catalog, {
-      latencyMs,
-      cropCount: req.crops224.length,
+    lastRawAnalysis = {
+      engineSource: activeEngineSource,
       mode: req.mode,
-      backend: activeBackend,
-    });
+      cropCount: req.crops224.length,
+      imageEmbed: null,
+      osv5mLogits: classLogits,
+      osv5mReg: regOffsets,
+    };
+    return buildScoreResult(lastRawAnalysis, performance.now() - t0, req.regionFilter);
   }
 
   if (!embeddingsF32 || !req.crops336) {
@@ -630,38 +669,158 @@ async function handleAnalyze(req: AnalyzeRequest): Promise<AnalysisResult> {
     }
     const imageEmbed = await runVisionCrops(req.crops336);
     const { classLogits, regOffsets } = await runOsv5mCrops(req.crops224);
-    const latencyMs = performance.now() - t0;
-    const osvRes = scoreOsv5mOutputs(classLogits, regOffsets, osv5mQuadtreeF32, catalog, {
-      latencyMs,
-      cropCount: req.crops224.length,
-      mode: req.mode,
-      backend: activeBackend,
-    });
-
-    return scoreImageEmbedding(imageEmbed, catalog, embeddingsF32, {
+    lastRawAnalysis = {
       engineSource: activeEngineSource,
-      latencyMs,
-      cropCount: req.crops336.length,
       mode: req.mode,
-      backend: activeBackend,
-      geocellHead: geocellHeadF32,
-      geocellCoords: geocellCoordsF32,
-      osv5mOverride: osvRes.geocell,
-    });
+      cropCount: req.crops336.length,
+      imageEmbed,
+      osv5mLogits: classLogits,
+      osv5mReg: regOffsets,
+    };
+    return buildScoreResult(lastRawAnalysis, performance.now() - t0, req.regionFilter);
   }
 
   const imageEmbed = await runVisionCrops(req.crops336);
-  const latencyMs = performance.now() - t0;
-
-  return scoreImageEmbedding(imageEmbed, catalog, embeddingsF32, {
+  lastRawAnalysis = {
     engineSource: activeEngineSource,
-    latencyMs,
-    cropCount: req.crops336.length,
     mode: req.mode,
-    backend: activeBackend,
-    geocellHead: geocellHeadF32,
-    geocellCoords: geocellCoordsF32,
-  });
+    cropCount: req.crops336.length,
+    imageEmbed,
+    osv5mLogits: null,
+    osv5mReg: null,
+  };
+  return buildScoreResult(lastRawAnalysis, performance.now() - t0, req.regionFilter);
+}
+
+function handleRescore(req: RescoreRequest): AnalysisResult {
+  if (!lastRawAnalysis) {
+    throw new Error('No prior analysis available to rescore');
+  }
+  const t0 = performance.now();
+  return buildScoreResult(lastRawAnalysis, performance.now() - t0, req.regionFilter);
+}
+
+async function handleScoreRegionalPack(req: ScoreRegionalPackRequest): Promise<RegionalPackResult> {
+  if (!catalog) throw new Error('Catalog not loaded');
+  if (req.imageEmbed.length === 0) {
+    throw new Error('Regional gazetteer scoring requires StreetCLIP or Dual Mode embeddings.');
+  }
+  const t0 = performance.now();
+  let pack = regionalPackCache.get(req.packId);
+  if (!pack) {
+    const [metaResp, binBuf] = await Promise.all([
+      fetch(resolveAsset(`models/packs/${req.packId}_gazetteer.json`)),
+      fetchCachedArrayBuffer(
+        resolveAsset(`models/packs/${req.packId}_gazetteer.f16.bin`),
+        'catalog',
+        `Loading ${req.packId} sub-national GeoNames pack`,
+      ),
+    ]);
+    if (!metaResp.ok) {
+      throw new Error(`Failed to fetch ${req.packId}_gazetteer.json: HTTP ${metaResp.status}`);
+    }
+    const meta = (await metaResp.json()) as RegionalGazetteerPackMeta;
+    const embeddingsF32 = decodeFloat16Array(binBuf);
+    pack = { meta, embeddingsF32 };
+    regionalPackCache.set(req.packId, pack);
+  }
+  return scoreRegionalGazetteer(
+    req.imageEmbed,
+    pack.meta,
+    pack.embeddingsF32,
+    req.countryCode,
+    performance.now() - t0,
+  );
+}
+
+async function ensureGeoClipSessions(): Promise<{
+  vis: ort.InferenceSession;
+  loc: ort.InferenceSession;
+  backend: ActiveBackend;
+}> {
+  await ensureCatalogOnly();
+  let backend: ActiveBackend = activeBackend;
+  if (!geoclipVisionSession) {
+    const visBuf = await fetchCachedArrayBuffer(
+      'https://huggingface.co/Xenova/geoclip-large-patch14/resolve/main/onnx/vision_model_q4.onnx',
+      'vision',
+      'Loading GeoCLIP Vision Q4 (~189 MB)',
+    );
+    const created = await createOrtSession(visBuf, activeBackendMode);
+    geoclipVisionSession = created.session;
+    backend = created.backend;
+  }
+  if (!geoclipLocationSession) {
+    const locBuf = await fetchCachedArrayBuffer(
+      'https://huggingface.co/Xenova/geoclip-large-patch14/resolve/main/onnx/location_model_int8.onnx',
+      'geocells',
+      'Loading GeoCLIP Location Encoder (~9 MB)',
+    );
+    const created = await createOrtSession(locBuf, activeBackendMode);
+    geoclipLocationSession = created.session;
+  }
+  return { vis: geoclipVisionSession, loc: geoclipLocationSession, backend };
+}
+
+async function handleScanGeoClipGrid(req: ScanGeoClipGridRequest): Promise<GeoClipScanResult> {
+  if (!catalog) throw new Error('Catalog not loaded');
+  const t0 = performance.now();
+  const { vis, loc, backend } = await ensureGeoClipSessions();
+
+  // 1. Run GeoCLIP vision encoder on 224x224 crops
+  const imgAccum = new Float32Array(512);
+  for (const crop of req.crops224) {
+    const pv = new ort.Tensor('float32', crop, [1, 3, 224, 224]);
+    const out = await vis.run({ pixel_values: pv });
+    const embT = out.image_embeds ?? out[Object.keys(out)[0]];
+    const norm = l2Normalize(embT.data as Float32Array);
+    for (let d = 0; d < 512; d++) imgAccum[d] += norm[d];
+    pv.dispose?.();
+    embT.dispose?.();
+  }
+  const imgEmbed = l2Normalize(imgAccum);
+
+  // 2. Build dense grid [gridSide x gridSide] over bounds [minLat, minLng, maxLat, maxLng]
+  const side = Math.max(12, Math.min(50, req.gridSide ?? 40));
+  const nPoints = side * side;
+  const [minLat, minLng, maxLat, maxLng] = req.bounds;
+  const coords = new Float32Array(nPoints * 2);
+  let k = 0;
+  for (let r = 0; r < side; r++) {
+    const lat = minLat + ((r + 0.5) / side) * (maxLat - minLat);
+    for (let c = 0; c < side; c++) {
+      const lng = minLng + ((c + 0.5) / side) * (maxLng - minLng);
+      coords[k++] = lat;
+      coords[k++] = lng;
+    }
+  }
+
+  // 3. Batch location encoder inference
+  const locEmbeds = new Float32Array(nPoints * 512);
+  const batch = 400;
+  for (let start = 0; start < nPoints; start += batch) {
+    const count = Math.min(batch, nPoints - start);
+    const slice = coords.subarray(start * 2, (start + count) * 2);
+    const locT = new ort.Tensor('float32', new Float32Array(slice), [count, 2]);
+    const out = await loc.run({ location: locT });
+    const outT = out.location_embeds ?? out[Object.keys(out)[0]];
+    const outData = outT.data as Float32Array;
+    for (let i = 0; i < count; i++) {
+      const normed = l2Normalize(outData.subarray(i * 512, (i + 1) * 512));
+      locEmbeds.set(normed, (start + i) * 512);
+    }
+    locT.dispose?.();
+    outT.dispose?.();
+  }
+
+  const geocell = scoreGeoClipGrid(imgEmbed, coords, locEmbeds, catalog, 100.0);
+  return {
+    geocell,
+    gridCount: nPoints,
+    bounds: req.bounds,
+    latencyMs: performance.now() - t0,
+    backend,
+  };
 }
 
 async function handleCustomProbe(req: CustomProbeRequest): Promise<CustomProbeResult> {
@@ -755,12 +914,29 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data;
   try {
     if (msg.type === 'init') {
-      const result = await initEngine(msg.engineSource, msg.backendMode, msg.baseUrl);
+      const result = await initEngine(msg.engineSource, msg.backendMode, msg.baseUrl, msg.visionPrecision);
       self.postMessage({ type: 'response', id: msg.id, ok: true, result });
     } else if (msg.type === 'analyze') {
       const result = await handleAnalyze(msg);
-      const transfer = result.imageEmbed.buffer.byteLength > 0 ? [result.imageEmbed.buffer] : [];
-      self.postMessage({ type: 'response', id: msg.id, ok: true, result }, transfer);
+      // Clone imageEmbed before transferring so worker keeps lastRawAnalysis intact for instant rescore()
+      const transferCopy =
+        result.imageEmbed.buffer.byteLength > 0 ? new Float32Array(result.imageEmbed) : result.imageEmbed;
+      const outResult = { ...result, imageEmbed: transferCopy };
+      const transfer = transferCopy.buffer.byteLength > 0 ? [transferCopy.buffer] : [];
+      self.postMessage({ type: 'response', id: msg.id, ok: true, result: outResult }, transfer);
+    } else if (msg.type === 'rescore') {
+      const result = handleRescore(msg);
+      const transferCopy =
+        result.imageEmbed.buffer.byteLength > 0 ? new Float32Array(result.imageEmbed) : result.imageEmbed;
+      const outResult = { ...result, imageEmbed: transferCopy };
+      const transfer = transferCopy.buffer.byteLength > 0 ? [transferCopy.buffer] : [];
+      self.postMessage({ type: 'response', id: msg.id, ok: true, result: outResult }, transfer);
+    } else if (msg.type === 'scoreRegionalPack') {
+      const result = await handleScoreRegionalPack(msg);
+      self.postMessage({ type: 'response', id: msg.id, ok: true, result });
+    } else if (msg.type === 'scanGeoClipGrid') {
+      const result = await handleScanGeoClipGrid(msg);
+      self.postMessage({ type: 'response', id: msg.id, ok: true, result });
     } else if (msg.type === 'customProbe') {
       const result = await handleCustomProbe(msg);
       self.postMessage({ type: 'response', id: msg.id, ok: true, result });

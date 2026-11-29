@@ -1,11 +1,13 @@
 import { X, Trash2 } from 'lucide-react';
-import type { BackendMode, EngineSource, ModelBenchmark } from '../engine/types';
+import type { BackendMode, EngineSource, ModelBenchmark, VisionPrecision } from '../engine/types';
 
 interface ModelDialogProps {
   benchmark: ModelBenchmark | null;
   engineSource: EngineSource;
   backendMode: BackendMode;
+  visionPrecision: VisionPrecision | null;
   onChangeEngine: (source: EngineSource, backend: BackendMode) => void;
+  onChangePrecision: (precision: VisionPrecision) => void;
   onClearCache: () => void;
 }
 
@@ -13,7 +15,9 @@ export function ModelDialog({
   benchmark,
   engineSource,
   backendMode,
+  visionPrecision,
   onChangeEngine,
+  onChangePrecision,
   onClearCache,
 }: ModelDialogProps) {
   const sizes = benchmark?.sizesMB;
@@ -188,6 +192,20 @@ export function ModelDialog({
               <option value="hf-q4">
                 Remote HF onnx-community/StreetCLIP-ONNX (q4 · 402 MB)
               </option>
+            </select>
+          </div>
+
+          <div className="field-group">
+            <label htmlFor="precision-select">StreetCLIP Vision Precision</label>
+            <select
+              id="precision-select"
+              className="field-select"
+              value={visionPrecision ?? ''}
+              onChange={(e) => onChangePrecision(e.target.value as VisionPrecision)}
+            >
+              {!visionPrecision && <option value="" disabled>Not chosen yet</option>}
+              <option value="q8">High accuracy · 8-bit ({sizes?.local_vision_q8?.toFixed(0) ?? '331'} MB)</option>
+              <option value="q4">Compact · 4-bit ({sizes ? sizes.local_vision_q4.toFixed(0) : '160'} MB)</option>
             </select>
           </div>
 

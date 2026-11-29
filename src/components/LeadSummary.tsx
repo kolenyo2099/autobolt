@@ -11,10 +11,15 @@ import {
   Plus,
 } from 'lucide-react';
 import { extractAutoCluesFromVlmText } from '../engine/clues';
+import { MACRO_REGIONS } from '../engine/macroRegions';
 import { VLM_MODEL_SPECS } from '../engine/vlmClient';
 import type {
   AnalysisResult,
   EvidenceEntry,
+  LoraPackManifest,
+  LoraPackManifestEntry,
+  LoraPackSelection,
+  RegionalPackResult,
   VlmModelId,
   VlmProgress,
   VlmResult,
@@ -26,6 +31,8 @@ interface LeadSummaryProps {
   hasImage: boolean;
   vlmModelId: VlmModelId;
   vlmGrounded: boolean;
+  vlmLockedRegion: string;
+  vlmLoraPack: LoraPackSelection;
   vlmLoading: boolean;
   vlmProgress: VlmProgress | null;
   vlmStreamText: string;
@@ -33,11 +40,19 @@ interface LeadSummaryProps {
   vlmError: string | null;
   vlmOpen: boolean;
   vlmPreviewUrl: string | null;
+  regionalPackResult: RegionalPackResult | null;
+  regionalPackLoading: boolean;
+  geoclipLoading: boolean;
   evidenceEntries: EvidenceEntry[];
   onChangeVlmModel: (id: VlmModelId) => void;
   onChangeVlmGrounded: (grounded: boolean) => void;
+  onChangeVlmLockedRegion: (region: string) => void;
+  onChangeVlmLoraPack: (pack: LoraPackSelection) => void;
   onToggleVlmOpen: (open: boolean) => void;
   onRunVlmCheck: (modelId: VlmModelId, grounded: boolean) => void;
+  onRerunVlmOnRoi: () => void;
+  onScanGeoClipGrid: () => void;
+  onFocusCoords: (lat: number, lng: number) => void;
   onStopVlm: () => void;
   onApplyEvidence: (entry: EvidenceEntry) => void;
 }
@@ -48,12 +63,25 @@ function formatLatLng(lat: number, lng: number): string {
   return `${Math.abs(lat).toFixed(2)}° ${ns}, ${Math.abs(lng).toFixed(2)}° ${ew}`;
 }
 
+const loraManifestCache = new Map<string, LoraPackManifest | null>();
+
+function formatPackDeltaBadge(entry?: LoraPackManifestEntry): string | null {
+  if (!entry) return null;
+  const hitDelta = entry.packHitPct - entry.baseHitPct;
+  const kmDelta = entry.packMedianKm - entry.baseMedianKm;
+  const hitStr = `${hitDelta >= 0 ? '+' : ''}${hitDelta.toFixed(1)}% hit`;
+  const kmStr = `${kmDelta <= 0 ? '' : '+'}${Math.round(kmDelta)} km`;
+  return `${hitStr} · ${kmStr}`;
+}
+
 export function LeadSummary({
   result,
   analyzing,
   hasImage,
   vlmModelId,
   vlmGrounded,
+  vlmLockedRegion,
+  vlmLoraPack,
   vlmLoading,
   vlmProgress,
   vlmStreamText,
@@ -61,11 +89,19 @@ export function LeadSummary({
   vlmError,
   vlmOpen,
   vlmPreviewUrl,
+  regionalPackResult,
+  regionalPackLoading,
+  geoclipLoading,
   evidenceEntries,
   onChangeVlmModel,
   onChangeVlmGrounded,
+  onChangeVlmLockedRegion,
+  onChangeVlmLoraPack,
   onToggleVlmOpen,
   onRunVlmCheck,
+  onRerunVlmOnRoi,
+  onScanGeoClipGrid,
+  onFocusCoords,
   onStopVlm,
   onApplyEvidence,
 }: LeadSummaryProps) {
@@ -90,6 +126,36 @@ export function LeadSummary({
   }, [vlmResult, result]);
   const selectedVlmSpec =
     VLM_MODEL_SPECS.find((m) => m.id === vlmModelId) ?? VLM_MODEL_SPECS[0];
+  const [loraManifest, setLoraManifest] = useState<LoraPackManifest | null>(null);
+  const loraRepoBase = selectedVlmSpec.supportsLoraPacks ? selectedVlmSpec.loraRepoBase : undefined;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!loraRepoBase) {
+      setLoraManifest(null);
+      return;
+    }
+    if (loraManifestCache.has(loraRepoBase)) {
+      setLoraManifest(loraManifestCache.get(loraRepoBase) ?? null);
+      return;
+    }
+    fetch(`${loraRepoBase}/packs/manifest.json`)
+      .then(async (resp) => {
+        if (!resp.ok) return null;
+        return (await resp.json()) as LoraPackManifest;
+      })
+      .then((data) => {
+        loraManifestCache.set(loraRepoBase, data);
+        if (!cancelled) setLoraManifest(data);
+      })
+      .catch(() => {
+        loraManifestCache.set(loraRepoBase, null);
+        if (!cancelled) setLoraManifest(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loraRepoBase]);
   const vlmPreview = vlmLoading
     ? vlmProgress?.stage === 'generating'
       ? 'Streaming clues…'
@@ -160,6 +226,70 @@ export function LeadSummary({
             </div>
           </div>
 
+          <div className="vlm-row" style={{ alignItems: 'flex-end' }}>
+            <div className="field-group" style={{ flex: '1 1 220px' }}>
+              <label htmlFor="vlm-region-lock" style={{ fontWeight: 600 }}>
+                Known Country / Region Lock (Sub-National Drill-Down)
+              </label>
+              <input
+                id="vlm-region-lock"
+                type="text"
+                className="text-input"
+                value={vlmLockedRegion}
+                disabled={vlmLoading}
+                onChange={(e) => onChangeVlmLockedRegion(e.target.value)}
+                placeholder="Optional: e.g. Japan, California, France — leave blank for global"
+              />
+            </div>
+            {result?.countries[0] && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={vlmLoading}
+                onClick={() =>
+                  onChangeVlmLockedRegion(
+                    vlmLockedRegion.trim() ? '' : result.countries[0].name,
+                  )
+                }
+              >
+                {vlmLockedRegion.trim() ? 'Clear Lock' : `Lock ${result.countries[0].name}`}
+              </button>
+            )}
+          </div>
+
+          {selectedVlmSpec.supportsLoraPacks && (
+            <div className="field-group">
+              <label htmlFor="vlm-lora-pack" style={{ fontWeight: 600 }}>
+                Macro-Region Micro-LoRA Pack ({selectedVlmSpec.loraPackSizeLabel ?? '~15 MB'} hot-swap)
+              </label>
+              <select
+                id="vlm-lora-pack"
+                className="field-select"
+                value={vlmLoraPack}
+                disabled={vlmLoading}
+                title={
+                  vlmLoraPack !== 'auto' && vlmLoraPack !== 'none'
+                    ? formatPackDeltaBadge(loraManifest?.packs?.[vlmLoraPack]) ?? undefined
+                    : undefined
+                }
+                onChange={(e) => onChangeVlmLoraPack(e.target.value as LoraPackSelection)}
+              >
+                <option value="auto">Auto (Region Lock, else confident country)</option>
+                <option value="none">None (Global GRPO Base only)</option>
+                {MACRO_REGIONS.map((mr) => {
+                  const delta = formatPackDeltaBadge(loraManifest?.packs?.[mr.id]);
+                  // Packs absent from the manifest haven't passed the A/B gate; the worker would fall back to base.
+                  const unshipped = loraManifest != null && !loraManifest.packs?.[mr.id];
+                  return (
+                    <option key={mr.id} value={mr.id} title={delta ?? undefined} disabled={unshipped}>
+                      {mr.label} ({mr.id}){delta ? ` · ${delta}` : unshipped ? ' · not yet A/B-verified' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
           <label
             style={{
               display: 'inline-flex',
@@ -218,6 +348,12 @@ export function LeadSummary({
               <div className="vlm-meta-row mono">
                 <span>
                   {vlmResult ? vlmResult.modelLabel : selectedVlmSpec.label}
+                  {vlmResult?.loraPackId
+                    ? (() => {
+                        const d = formatPackDeltaBadge(loraManifest?.packs?.[vlmResult.loraPackId]);
+                        return ` + ${vlmResult.loraPackId}${d ? ` (${d})` : ''}`;
+                      })()
+                    : ''}
                   {vlmResult
                     ? ` · ${vlmResult.isRoiCrop ? 'ROI crop' : 'Full frame'} (${vlmResult.cropWidth}×${vlmResult.cropHeight})`
                     : ''}
@@ -244,8 +380,20 @@ export function LeadSummary({
                   {vlmActiveText || 'Preparing crop for Qwen-VL…'}
                 </div>
               </div>
-              {vlmResult && suggestedClues.length > 0 && (
-                <div className="preset-row" style={{ marginTop: '0.25rem' }}>
+              {vlmResult && (
+                <div className="preset-row" style={{ marginTop: '0.35rem', alignItems: 'center' }}>
+                  {!vlmResult.isRoiCrop && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={vlmLoading}
+                      onClick={onRerunVlmOnRoi}
+                      title="Switch to Focus ROI mode and re-run VLM on the cropped box for legible sign OCR"
+                    >
+                      <Crosshair size={12} aria-hidden="true" />
+                      <span>Re-run on ROI Sign Crop</span>
+                    </button>
+                  )}
                   {suggestedClues.map((clue) => {
                     const already = evidenceEntries.some((e) => e.id === clue.id);
                     return (
@@ -264,6 +412,58 @@ export function LeadSummary({
                   })}
                 </div>
               )}
+            </div>
+          )}
+
+          {(regionalPackLoading || (regionalPackResult && (regionalPackResult.regions.length > 0 || regionalPackResult.cities.length > 0))) && (
+            <div className="vlm-output-card" style={{ marginTop: '0.25rem' }}>
+              <div className="vlm-meta-row mono">
+                <span>
+                  GeoNames Sub-National Drill-Down ({regionalPackResult?.title ?? 'Loading pack…'})
+                  {regionalPackResult?.countryCode ? ` · ${regionalPackResult.countryCode}` : ''}
+                </span>
+                {regionalPackResult && (
+                  <span>{regionalPackResult.latencyMs.toFixed(0)} ms</span>
+                )}
+              </div>
+              {regionalPackLoading ? (
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  Loading regional GeoNames embeddings…
+                </div>
+              ) : regionalPackResult ? (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem', fontSize: '0.78rem' }}>
+                  <div>
+                    <div style={{ fontWeight: 600, marginBottom: '0.2rem' }}>Top Admin-1 Regions</div>
+                    {regionalPackResult.regions.slice(0, 5).map((r) => (
+                      <button
+                        key={`reg-${r.countryCode}-${r.name}`}
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        style={{ display: 'flex', justifyContent: 'space-between', width: '100%', padding: '0.15rem 0.25rem' }}
+                        onClick={() => onFocusCoords(r.lat, r.lng)}
+                      >
+                        <span>{r.rank}. {r.name}</span>
+                        <span className="mono">{(r.prob * 100).toFixed(1)}%</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div>
+                    <div style={{ fontWeight: 600, marginBottom: '0.2rem' }}>Top Local Cities</div>
+                    {regionalPackResult.cities.slice(0, 5).map((c) => (
+                      <button
+                        key={`city-${c.countryCode}-${c.name}-${c.admin1}`}
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        style={{ display: 'flex', justifyContent: 'space-between', width: '100%', padding: '0.15rem 0.25rem' }}
+                        onClick={() => onFocusCoords(c.lat, c.lng)}
+                      >
+                        <span>{c.rank}. {c.name}</span>
+                        <span className="mono">{(c.prob * 100).toFixed(1)}%</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </div>
@@ -307,7 +507,10 @@ export function LeadSummary({
         ? AlertTriangle
         : HelpCircle;
 
-  const locationTitle = topCity
+  // Geocell is the most accurate answer on the held-out test (EXPERIMENT_LOG.md §1); the top city is ~1.7x worse.
+  const locationTitle = geocell?.nearestCity
+    ? `Near ${geocell.nearestCity}${geocell.nearestCountry ? `, ${geocell.nearestCountry}` : ''}`
+    : topCity
     ? `${topCity.name}, ${topCity.region}`
     : topRegion
       ? topRegion.name
@@ -315,7 +518,12 @@ export function LeadSummary({
 
   const linkLat = geocell ? geocell.lat : topCity?.lat;
   const linkLng = geocell ? geocell.lng : topCity?.lng;
-  const coordLabel = geocell?.source === 'osv5m-11k' ? 'OSV-5M 11k Est.' : 'OSV-5M 5k Est.';
+  const coordLabel =
+    geocell?.source === 'geoclip-grid'
+      ? 'GeoCLIP 1.6k Grid'
+      : geocell?.source === 'osv5m-11k'
+        ? 'OSV-5M 11k Est.'
+        : 'OSV-5M 5k Est.';
 
   return (
     <section className="panel-card hero-lead-card" aria-label="Primary Geolocation Lead">
@@ -409,6 +617,16 @@ export function LeadSummary({
             <span>Google Maps</span>
             <ExternalLink size={12} aria-hidden="true" />
           </a>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!hasImage || geoclipLoading}
+            onClick={onScanGeoClipGrid}
+            title="Lazy-load GeoCLIP Q4 (~198 MB) and score a dense 40x40 (1,600-point) local GPS grid inside the locked/predicted region"
+          >
+            {geoclipLoading ? <Loader2 size={12} aria-hidden="true" /> : <Crosshair size={12} aria-hidden="true" />}
+            <span>{geoclipLoading ? 'Scanning GeoCLIP…' : 'Scan Dense Local Grid (GeoCLIP)'}</span>
+          </button>
         </div>
       )}
 

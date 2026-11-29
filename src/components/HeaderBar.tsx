@@ -19,7 +19,7 @@ interface HeaderBarProps {
   backendMode: BackendMode;
   engineSource: EngineSource;
   lastResult: AnalysisResult | null;
-  status: 'loading' | 'ready' | 'analyzing' | 'error';
+  status: 'idle' | 'loading' | 'ready' | 'analyzing' | 'error';
   copiedBrief: boolean;
   onChangeEngine: (source: EngineSource, backend: BackendMode) => void;
   onCopyBrief: () => void;
@@ -82,7 +82,9 @@ export function HeaderBar({
   const statusText =
     status === 'error'
       ? 'Error'
-      : status === 'loading'
+      : status === 'idle'
+        ? 'Choose a model'
+        : status === 'loading'
         ? `Loading ${eng}…`
         : status === 'analyzing'
           ? 'Analyzing…'

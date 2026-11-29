@@ -1,7 +1,47 @@
 export type BackendMode = 'auto' | 'webgpu' | 'wasm';
+/** StreetCLIP vision encoder precision the user picks before anything downloads (EXPERIMENT_LOG.md §8). */
+export type VisionPrecision = 'q4' | 'q8';
 export type EngineSource = 'local-q4' | 'osv5m-q4' | 'dual-q4' | 'hf-q4f16' | 'hf-q4';
 export type ActiveBackend = 'webgpu' | 'wasm' | 'unknown';
 export type AnalysisMode = 'center' | 'multicrop' | 'roi';
+
+export interface RegionFilter {
+  countryCode?: string;
+  regionName?: string;
+  bounds?: [number, number, number, number]; // [minLat, minLng, maxLat, maxLng]
+}
+
+export interface RegionalGazetteerEntry {
+  name: string;
+  admin1: string;
+  countryCode: string;
+  kind: 'region' | 'city';
+  lat: number;
+  lng: number;
+}
+
+export interface RegionalGazetteerPackMeta {
+  packId: string;
+  title: string;
+  dim: number;
+  logitScale: number;
+  entries: RegionalGazetteerEntry[];
+}
+
+export interface ScoredRegionalPlace extends RegionalGazetteerEntry {
+  prob: number;
+  score: number;
+  rank: number;
+}
+
+export interface RegionalPackResult {
+  packId: string;
+  title: string;
+  countryCode?: string;
+  regions: ScoredRegionalPlace[];
+  cities: ScoredRegionalPlace[];
+  latencyMs: number;
+}
 
 export interface RoiRect {
   x: number; // normalized [0, 1]
@@ -131,7 +171,7 @@ export interface GeocellHotspot extends GeocellPoint {
 }
 
 export interface GeocellPrediction {
-  source: 'osv5m-11k' | 'streetclip-5k';
+  source: 'osv5m-11k' | 'streetclip-5k' | 'geoclip-grid';
   numCells: number;
   lat: number;
   lng: number;
@@ -152,6 +192,14 @@ export interface GeocellPrediction {
   };
 }
 
+export interface GeoClipScanResult {
+  geocell: GeocellPrediction;
+  gridCount: number;
+  bounds: [number, number, number, number];
+  latencyMs: number;
+  backend: ActiveBackend;
+}
+
 export interface AnalysisResult {
   imageEmbed: Float32Array;
   engineSource: EngineSource;
@@ -164,6 +212,7 @@ export interface AnalysisResult {
   visualAxes: ScoredVisualAxis[];
   confidence: ConfidenceSummary;
   geocell?: GeocellPrediction;
+  regionFilter?: RegionFilter;
   latencyMs: number;
   cropCount: number;
   mode: AnalysisMode;
@@ -222,6 +271,7 @@ export interface ModelBenchmark {
     hf_q4: number;
     hf_q4f16: number;
     local_vision_q4: number;
+    local_vision_q8?: number;
     local_text_q4: number;
     local_embeddings_f16: number;
     local_tokenizer: number;
@@ -292,7 +342,18 @@ export interface LoadProgress {
   cached?: boolean;
 }
 
-export type VlmModelId = 'qwen35-0.8b' | 'qwen3-vl-2b' | 'qwen35-2b';
+export type VlmModelId = 'geoagent-v4' | 'qwen35-0.8b' | 'qwen3-vl-2b' | 'qwen35-2b' | 'geoagent-3b';
+export type LoraPackSelection =
+  | 'auto'
+  | 'none'
+  | 'east-asia'
+  | 'north-america'
+  | 'west-central-eu'
+  | 'east-eu-cis'
+  | 'latam'
+  | 'sea-oceania'
+  | 'south-asia'
+  | 'mena-africa';
 
 export interface VlmModelSpec {
   id: VlmModelId;
@@ -300,7 +361,41 @@ export interface VlmModelSpec {
   repoId: string;
   approxSizeLabel: string;
   enableThinkingFlag: boolean;
+  fixedDtype?: 'q4f16' | 'q4';
+  supportsLoraPacks?: boolean;
+  loraRepoBase?: string;
+  loraPackSizeLabel?: string;
+  /** HF revision to load (e.g. a slimmed branch of the repo). */
+  revision?: string;
+  /**
+   * Tied-embedding byte ranges inside the decoder's external data: embeddings are gathered from the int4
+   * lm_head (MatMulNBits, block 32, symmetric) instead of downloading a separate embed_tokens copy.
+   */
+  tiedLmHead?: { dataFile: string; weightOffset: number; scalesOffset: number; rows: number; hidden: number };
   notes: string;
+}
+
+export interface LoraPackManifestEntry {
+  packId: string;
+  title: string;
+  rank: number;
+  layout: string;
+  bytes: number;
+  baseMedianKm: number;
+  packMedianKm: number;
+  baseHitPct: number;
+  packHitPct: number;
+  baseAdversarialPct?: number;
+  packAdversarialPct?: number;
+  shipApproved?: boolean;
+}
+
+export interface LoraPackManifest {
+  modelId: string;
+  repoId: string;
+  rank: number;
+  layout: string;
+  packs: Record<string, LoraPackManifestEntry>;
 }
 
 export interface VlmProgress {
@@ -325,6 +420,7 @@ export interface VlmResult {
   isRoiCrop: boolean;
   cropWidth: number;
   cropHeight: number;
+  loraPackId?: string;
 }
 
 export type EvidenceStatus = 'observed' | 'read' | 'inferred' | 'computed';

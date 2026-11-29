@@ -13,7 +13,8 @@
     "local_embeddings_f16": 1.0,
     "local_tokenizer": 3.47,
     "local_geocells_f16": 7.32,
-    "local_osv5m_q4": 197.69
+    "local_osv5m_q4": 197.69,
+    "local_vision_q8": 331.07
   },
   "visionQuantization": {
     "method": "MatMulNBitsQuantizer (RTN symmetric weight-only INT4)",

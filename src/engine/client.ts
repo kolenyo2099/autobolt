@@ -5,7 +5,11 @@ import type {
   BackendMode,
   CustomProbeResult,
   EngineSource,
+  VisionPrecision,
+  GeoClipScanResult,
   LoadProgress,
+  RegionFilter,
+  RegionalPackResult,
 } from './types';
 
 type ProgressListener = (progress: LoadProgress) => void;
@@ -61,15 +65,20 @@ export class StreetClipClient {
     });
   }
 
-  init(engineSource: EngineSource, backendMode: BackendMode): Promise<{ backend: ActiveBackend }> {
+  init(
+    engineSource: EngineSource,
+    backendMode: BackendMode,
+    visionPrecision: VisionPrecision = 'q4',
+  ): Promise<{ backend: ActiveBackend }> {
     const baseUrl = new URL('./', window.location.href).href;
-    return this.call({ type: 'init', engineSource, backendMode, baseUrl });
+    return this.call({ type: 'init', engineSource, backendMode, visionPrecision, baseUrl });
   }
 
   analyze(params: {
     crops336?: Float32Array[];
     crops224?: Float32Array[];
     mode: AnalysisMode;
+    regionFilter?: RegionFilter;
   }): Promise<AnalysisResult> {
     const buffers: Transferable[] = [];
     if (params.crops336) {
@@ -84,6 +93,40 @@ export class StreetClipClient {
         crops336: params.crops336,
         crops224: params.crops224,
         mode: params.mode,
+        regionFilter: params.regionFilter,
+      },
+      buffers,
+    );
+  }
+
+  rescore(regionFilter?: RegionFilter): Promise<AnalysisResult> {
+    return this.call({ type: 'rescore', regionFilter });
+  }
+
+  scoreRegionalPack(
+    imageEmbed: Float32Array,
+    packId: string,
+    countryCode?: string,
+  ): Promise<RegionalPackResult> {
+    const embedCopy = new Float32Array(imageEmbed);
+    return this.call(
+      { type: 'scoreRegionalPack', imageEmbed: embedCopy, packId, countryCode },
+      [embedCopy.buffer],
+    );
+  }
+
+  scanGeoClipGrid(params: {
+    crops224: Float32Array[];
+    bounds: [number, number, number, number];
+    gridSide?: number;
+  }): Promise<GeoClipScanResult> {
+    const buffers = params.crops224.map((c) => c.buffer);
+    return this.call(
+      {
+        type: 'scanGeoClipGrid',
+        crops224: params.crops224,
+        bounds: params.bounds,
+        gridSide: params.gridSide ?? 40,
       },
       buffers,
     );

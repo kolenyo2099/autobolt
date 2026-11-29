@@ -14,5 +14,21 @@
     "url": "samples/sanfrancisco.jpeg",
     "expectedCountry": "United States",
     "expectedCity": "San Francisco"
+  },
+  {
+    "id": "eu-panoramax",
+    "title": "Lindow (Mark), Germany",
+    "subtitle": "Held-Out EU Eval Sample",
+    "url": "samples/eu_panoramax.jpg",
+    "expectedCountry": "Germany",
+    "expectedCity": "Lindow (Mark)"
+  },
+  {
+    "id": "us-sign",
+    "title": "New California, Ohio",
+    "subtitle": "Held-Out US Eval Sample",
+    "url": "samples/us_sign.jpg",
+    "expectedCountry": "United States",
+    "expectedCity": "New California"
   }
 ]

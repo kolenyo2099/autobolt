@@ -8,8 +8,12 @@ import type {
   GeocellPoint,
   GeocellPrediction,
   LeadsCatalog,
+  RegionFilter,
+  RegionalGazetteerPackMeta,
+  RegionalPackResult,
   ScoredCity,
   ScoredCountry,
+  ScoredRegionalPlace,
   ScoredRegion,
   ScoredVisualAxis,
 } from './types';
@@ -106,12 +110,73 @@ export function computeDotScores(
   return scores;
 }
 
-export function scoreWithTemperature(scores: Float32Array, logitScale: number): Float32Array {
+export function scoreWithTemperature(
+  scores: Float32Array,
+  logitScale: number,
+  mask?: Uint8Array | null,
+): Float32Array {
   const logits = new Float32Array(scores.length);
   for (let i = 0; i < scores.length; i++) {
-    logits[i] = scores[i] * logitScale;
+    logits[i] = mask && mask[i] === 0 ? -1e9 : scores[i] * logitScale;
   }
   return softmax(logits);
+}
+
+/**
+ * Builds a spatial boolean mask over geocell centroids matching `regionFilter`
+ * using nearest catalog anchor (cities + regions + countries) or explicit bounds.
+ */
+function buildRegionCellMask(
+  nCells: number,
+  getCoords: (idx: number) => [number, number],
+  regionFilter: RegionFilter | undefined,
+  catalog: LeadsCatalog,
+): Uint8Array | null {
+  if (!regionFilter || (!regionFilter.countryCode && !regionFilter.bounds)) {
+    return null;
+  }
+
+  const targetCc = regionFilter.countryCode?.trim().toUpperCase();
+  const bounds = regionFilter.bounds;
+
+  // Build dense Voronoi anchors from catalog cities, regions, and country centroids
+  const anchors: Array<{ lat: number; lng: number; cc: string }> = [];
+  if (targetCc) {
+    for (const c of catalog.cities) anchors.push({ lat: c.lat, lng: c.lng, cc: c.countryCode.toUpperCase() });
+    for (const r of catalog.regions) anchors.push({ lat: r.lat, lng: r.lng, cc: r.countryCode.toUpperCase() });
+    for (const co of catalog.countries) anchors.push({ lat: co.lat, lng: co.lng, cc: co.code.toUpperCase() });
+  }
+
+  const mask = new Uint8Array(nCells);
+  let kept = 0;
+
+  for (let i = 0; i < nCells; i++) {
+    const [lat, lng] = getCoords(i);
+    if (bounds) {
+      const [minLat, minLng, maxLat, maxLng] = bounds;
+      if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) {
+        continue;
+      }
+    }
+    if (targetCc) {
+      let bestDist = Infinity;
+      let bestCc = '';
+      for (const a of anchors) {
+        const d = haversineKm(lat, lng, a.lat, a.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          bestCc = a.cc;
+        }
+      }
+      if (bestCc !== targetCc) {
+        continue;
+      }
+    }
+    mask[i] = 1;
+    kept++;
+  }
+
+  return kept > 0 ? mask : null;
 }
 
 function findNearestCatalogCity(
@@ -179,15 +244,23 @@ export function scoreGeocellEmbedding(
   catalog: LeadsCatalog,
   countryNameByCode: Map<string, string>,
   logitScale = 100.0,
+  regionFilter?: RegionFilter,
 ): GeocellPrediction {
   const dim = catalog.dim;
   const nCells = Math.floor(geocellCoords.length / 2);
   const scores = computeDotScores(imageEmbed, geocellHead, 0, nCells, dim);
-  const probs = scoreWithTemperature(scores, logitScale);
+  const mask = buildRegionCellMask(
+    nCells,
+    (idx) => [geocellCoords[idx * 2], geocellCoords[idx * 2 + 1]],
+    regionFilter,
+    catalog,
+  );
+  const probs = scoreWithTemperature(scores, logitScale, mask);
 
   let topIdx = 0;
   let topProb = -1;
   for (let i = 0; i < nCells; i++) {
+    if (mask && mask[i] === 0) continue;
     if (probs[i] > topProb) {
       topProb = probs[i];
       topIdx = i;
@@ -203,6 +276,7 @@ export function scoreGeocellEmbedding(
   let wz = 0;
   let wSum = 0;
   for (let i = 0; i < nCells; i++) {
+    if (mask && mask[i] === 0) continue;
     const p = probs[i];
     if (p < 1e-4) continue;
     const lat = geocellCoords[i * 2];
@@ -221,7 +295,7 @@ export function scoreGeocellEmbedding(
     wSum > 0 ? (Math.atan2(wz / wSum, Math.hypot(wx / wSum, wy / wSum)) * 180) / Math.PI : topCellLat;
   const estLng = wSum > 0 ? (Math.atan2(wy / wSum, wx / wSum) * 180) / Math.PI : topCellLng;
 
-  const indices = Array.from({ length: nCells }, (_, i) => i);
+  const indices = Array.from({ length: nCells }, (_, i) => i).filter((i) => !mask || mask[i] === 1);
   indices.sort((a, b) => probs[b] - probs[a]);
   const top120 = indices.slice(0, 120);
 
@@ -309,15 +383,32 @@ export function scoreOsv5mOutputs(
   regOffsets: Float32Array,
   quadtreeF32: Float32Array,
   catalog: LeadsCatalog,
-  meta: { latencyMs: number; cropCount: number; mode: AnalysisMode; backend: ActiveBackend },
+  meta: {
+    latencyMs: number;
+    cropCount: number;
+    mode: AnalysisMode;
+    backend: ActiveBackend;
+    regionFilter?: RegionFilter;
+  },
 ): AnalysisResult {
   const nCells = classLogits.length;
-  const probs = softmax(classLogits);
+  const mask = buildRegionCellMask(
+    nCells,
+    (idx) => getOsv5mSubcellLatLng(idx, regOffsets, quadtreeF32),
+    meta.regionFilter,
+    catalog,
+  );
+  const maskedLogits = new Float32Array(nCells);
+  for (let i = 0; i < nCells; i++) {
+    maskedLogits[i] = mask && mask[i] === 0 ? -1e9 : classLogits[i];
+  }
+  const probs = softmax(maskedLogits);
   const countryNameByCode = new Map(catalog.countries.map((c) => [c.code, c.name]));
 
   let topIdx = 0;
   let topProb = -1;
   for (let i = 0; i < nCells; i++) {
+    if (mask && mask[i] === 0) continue;
     if (probs[i] > topProb) {
       topProb = probs[i];
       topIdx = i;
@@ -328,7 +419,7 @@ export function scoreOsv5mOutputs(
   const topCellLat = quadtreeF32[topIdx * 6] * 90;
   const topCellLng = quadtreeF32[topIdx * 6 + 1] * 180;
 
-  const indices = Array.from({ length: nCells }, (_, i) => i);
+  const indices = Array.from({ length: nCells }, (_, i) => i).filter((i) => !mask || mask[i] === 1);
   indices.sort((a, b) => probs[b] - probs[a]);
   const top120 = indices.slice(0, 120);
 
@@ -509,6 +600,7 @@ export function scoreOsv5mOutputs(
       brief,
     },
     geocell,
+    regionFilter: meta.regionFilter,
     latencyMs: meta.latencyMs,
     cropCount: meta.cropCount,
     mode: meta.mode,
@@ -643,6 +735,7 @@ export function scoreImageEmbedding(
     geocellHead?: Float32Array | null;
     geocellCoords?: Float32Array | null;
     osv5mOverride?: GeocellPrediction | null;
+    regionFilter?: RegionFilter;
   },
 ): AnalysisResult {
   const imageEmbed = l2Normalize(rawImageEmbed);
@@ -777,6 +870,7 @@ export function scoreImageEmbedding(
           catalog,
           countryNameByCode,
           100.0,
+          meta.regionFilter,
         )
       : undefined;
 
@@ -820,9 +914,163 @@ export function scoreImageEmbedding(
     visualAxes,
     confidence,
     geocell,
+    regionFilter: meta.regionFilter,
     latencyMs: meta.latencyMs,
     cropCount: meta.cropCount,
     mode: meta.mode,
     backend: meta.backend,
+  };
+}
+
+/**
+ * Scores a dense GeoNames regional gazetteer pack (Admin-1 + cities),
+ * optionally masked to a specific `countryCode`.
+ */
+export function scoreRegionalGazetteer(
+  rawImageEmbed: Float32Array,
+  packMeta: RegionalGazetteerPackMeta,
+  packEmbeddingsF32: Float32Array,
+  countryCode?: string,
+  latencyMs = 0,
+): RegionalPackResult {
+  const imageEmbed = l2Normalize(rawImageEmbed);
+  const n = packMeta.entries.length;
+  const scores = computeDotScores(imageEmbed, packEmbeddingsF32, 0, n, packMeta.dim);
+  const targetCc = countryCode?.trim().toUpperCase();
+
+  const scoreSubset = (kind: 'region' | 'city'): ScoredRegionalPlace[] => {
+    const indices: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const e = packMeta.entries[i];
+      if (e.kind !== kind) continue;
+      if (targetCc && e.countryCode.toUpperCase() !== targetCc) continue;
+      indices.push(i);
+    }
+    if (indices.length === 0) return [];
+    const subScores = new Float32Array(indices.length);
+    for (let k = 0; k < indices.length; k++) subScores[k] = scores[indices[k]];
+    const subProbs = scoreWithTemperature(subScores, packMeta.logitScale);
+    return indices
+      .map((origIdx, k) => ({
+        ...packMeta.entries[origIdx],
+        score: subScores[k],
+        prob: subProbs[k],
+        rank: 0,
+      }))
+      .sort((a, b) => b.prob - a.prob)
+      .slice(0, 12)
+      .map((item, idx) => ({ ...item, rank: idx + 1 }));
+  };
+
+  return {
+    packId: packMeta.packId,
+    title: packMeta.title,
+    countryCode: targetCc,
+    regions: scoreSubset('region'),
+    cities: scoreSubset('city'),
+    latencyMs,
+  };
+}
+
+/**
+ * Scores a GeoCLIP 512-d image embedding against a dense local (lat, lng) grid of 512-d location embeddings.
+ */
+export function scoreGeoClipGrid(
+  rawImageEmbed: Float32Array,
+  gridCoordsF32: Float32Array,
+  gridLocEmbedsF32: Float32Array,
+  catalog: LeadsCatalog,
+  logitScale = 100.0,
+): GeocellPrediction {
+  const dim = 512;
+  const nPoints = Math.floor(gridCoordsF32.length / 2);
+  const imageEmbed = l2Normalize(rawImageEmbed);
+  const scores = new Float32Array(nPoints);
+  for (let i = 0; i < nPoints; i++) {
+    const base = i * dim;
+    let dot = 0;
+    for (let d = 0; d < dim; d++) {
+      dot += imageEmbed[d] * gridLocEmbedsF32[base + d];
+    }
+    scores[i] = dot;
+  }
+
+  const probs = scoreWithTemperature(scores, logitScale);
+  let topIdx = 0;
+  let topProb = -1;
+  for (let i = 0; i < nPoints; i++) {
+    if (probs[i] > topProb) {
+      topProb = probs[i];
+      topIdx = i;
+    }
+  }
+
+  const topCellLat = gridCoordsF32[topIdx * 2];
+  const topCellLng = gridCoordsF32[topIdx * 2 + 1];
+
+  // Spherical weighted mean within 150 km of top point
+  let wx = 0;
+  let wy = 0;
+  let wz = 0;
+  let wSum = 0;
+  for (let i = 0; i < nPoints; i++) {
+    const p = probs[i];
+    if (p < 1e-4) continue;
+    const lat = gridCoordsF32[i * 2];
+    const lng = gridCoordsF32[i * 2 + 1];
+    if (haversineKm(topCellLat, topCellLng, lat, lng) <= 150) {
+      const latR = (lat * Math.PI) / 180;
+      const lngR = (lng * Math.PI) / 180;
+      wx += p * Math.cos(latR) * Math.cos(lngR);
+      wy += p * Math.cos(latR) * Math.sin(lngR);
+      wz += p * Math.sin(latR);
+      wSum += p;
+    }
+  }
+
+  const estLat =
+    wSum > 0 ? (Math.atan2(wz / wSum, Math.hypot(wx / wSum, wy / wSum)) * 180) / Math.PI : topCellLat;
+  const estLng = wSum > 0 ? (Math.atan2(wy / wSum, wx / wSum) * 180) / Math.PI : topCellLng;
+
+  const indices = Array.from({ length: nPoints }, (_, i) => i);
+  indices.sort((a, b) => probs[b] - probs[a]);
+  const top140 = indices.slice(0, 140);
+
+  const spreadKm = computeWeightedRadius68(estLat, estLng, top140, probs, (idx) => [
+    gridCoordsF32[idx * 2],
+    gridCoordsF32[idx * 2 + 1],
+  ]);
+
+  const heatmap: GeocellPoint[] = top140.map((idx) => ({
+    cellId: idx,
+    lat: gridCoordsF32[idx * 2],
+    lng: gridCoordsF32[idx * 2 + 1],
+    prob: probs[idx],
+  }));
+
+  const countryNameByCode = new Map(catalog.countries.map((c) => [c.code, c.name]));
+  const hotspots: GeocellHotspot[] = [];
+  for (const idx of top140) {
+    const lat = gridCoordsF32[idx * 2];
+    const lng = gridCoordsF32[idx * 2 + 1];
+    if (hotspots.some((h) => haversineKm(h.lat, h.lng, lat, lng) < 40)) continue;
+    const nearest = findNearestCatalogCity(lat, lng, catalog, countryNameByCode);
+    hotspots.push({ cellId: idx, lat, lng, prob: probs[idx], ...nearest });
+    if (hotspots.length >= 5) break;
+  }
+
+  const nearestToEst = findNearestCatalogCity(estLat, estLng, catalog, countryNameByCode);
+  return {
+    source: 'geoclip-grid',
+    numCells: nPoints,
+    lat: estLat,
+    lng: estLng,
+    topCellLat,
+    topCellLng,
+    topCellProb: topProb,
+    spreadKm,
+    hotspots,
+    heatmap,
+    ...nearestToEst,
   };
 }
