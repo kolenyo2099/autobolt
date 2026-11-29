@@ -1,7 +1,6 @@
 export type BackendMode = 'auto' | 'webgpu' | 'wasm';
 /** StreetCLIP vision encoder precision the user picks before anything downloads (EXPERIMENT_LOG.md §8). */
 export type VisionPrecision = 'q4' | 'q8';
-export type EngineSource = 'local-q4' | 'osv5m-q4' | 'dual-q4' | 'hf-q4f16' | 'hf-q4';
 export type ActiveBackend = 'webgpu' | 'wasm' | 'unknown';
 export type AnalysisMode = 'center' | 'multicrop' | 'roi';
 
@@ -9,38 +8,6 @@ export interface RegionFilter {
   countryCode?: string;
   regionName?: string;
   bounds?: [number, number, number, number]; // [minLat, minLng, maxLat, maxLng]
-}
-
-export interface RegionalGazetteerEntry {
-  name: string;
-  admin1: string;
-  countryCode: string;
-  kind: 'region' | 'city';
-  lat: number;
-  lng: number;
-}
-
-export interface RegionalGazetteerPackMeta {
-  packId: string;
-  title: string;
-  dim: number;
-  logitScale: number;
-  entries: RegionalGazetteerEntry[];
-}
-
-export interface ScoredRegionalPlace extends RegionalGazetteerEntry {
-  prob: number;
-  score: number;
-  rank: number;
-}
-
-export interface RegionalPackResult {
-  packId: string;
-  title: string;
-  countryCode?: string;
-  regions: ScoredRegionalPlace[];
-  cities: ScoredRegionalPlace[];
-  latencyMs: number;
 }
 
 export interface RoiRect {
@@ -171,7 +138,7 @@ export interface GeocellHotspot extends GeocellPoint {
 }
 
 export interface GeocellPrediction {
-  source: 'osv5m-11k' | 'streetclip-5k' | 'geoclip-grid';
+  source: 'streetclip-5k';
   numCells: number;
   lat: number;
   lng: number;
@@ -184,25 +151,10 @@ export interface GeocellPrediction {
   nearestCity?: string;
   nearestCountry?: string;
   distanceToCityKm?: number;
-  secondaryCoord?: {
-    lat: number;
-    lng: number;
-    label: string;
-    divergenceKm: number;
-  };
-}
-
-export interface GeoClipScanResult {
-  geocell: GeocellPrediction;
-  gridCount: number;
-  bounds: [number, number, number, number];
-  latencyMs: number;
-  backend: ActiveBackend;
 }
 
 export interface AnalysisResult {
   imageEmbed: Float32Array;
-  engineSource: EngineSource;
   hasVisualClues: boolean;
   countries: ScoredCountry[];
   regionsGlobal: ScoredRegion[];
@@ -260,167 +212,12 @@ export interface SamplePhoto {
   expectedCity?: string;
 }
 
-export interface ModelBenchmark {
-  generatedAt: string;
-  sourceRepo: string;
-  logitScale: number;
-  sizesMB: {
-    hf_fp32: number;
-    hf_fp16: number;
-    hf_int8: number;
-    hf_q4: number;
-    hf_q4f16: number;
-    local_vision_q4: number;
-    local_vision_q8?: number;
-    local_text_q4: number;
-    local_embeddings_f16: number;
-    local_tokenizer: number;
-    local_geocells_f16?: number;
-    local_osv5m_q4?: number;
-  };
-  visionQuantization: {
-    method: string;
-    blockSize: number;
-    isSymmetric: boolean;
-    accuracyLevel: number;
-    minCosineSimilarityVsFp32: number;
-    samples: Array<{
-      file: string;
-      cosineSimVsFp32: number;
-      topCountryFp32: string;
-      topCountryQ4: string;
-      topCityFp32: string;
-      topCityQ4: string;
-    }>;
-  };
-  textQuantization: {
-    method: string;
-    blockSize: number;
-    tokenEmbeddingQuantization: string;
-    minCosineSimilarityVsFp32: number;
-    promptsTested: number;
-  };
-  geocellProbe?: {
-    sourceRepo: string;
-    dataset: string;
-    license: string;
-    numCells: number;
-    maxProbDiffVsF32: number;
-    samples: Array<{
-      file: string;
-      topCellId: number;
-      topCellProb: number;
-      topCellMatchF32: boolean;
-      estimatedLat: number;
-      estimatedLng: number;
-      errorKmVsGroundTruth: number;
-    }>;
-  };
-  osv5mQuantization?: {
-    sourceRepo: string;
-    inputSize: number;
-    numCells: number;
-    method: string;
-    blockSize: number;
-    maxShiftKmVsFp32: number;
-    samples: Array<{
-      file: string;
-      estimatedLat: number;
-      estimatedLng: number;
-      topCellProb: number;
-      shiftKmVsFp32: number;
-      errorKmVsGroundTruth: number;
-    }>;
-  };
-}
-
 export interface LoadProgress {
-  stage: 'vision' | 'catalog' | 'geocells' | 'osv5m' | 'text' | 'hf' | 'ready';
+  stage: 'vision' | 'catalog' | 'geocells' | 'text' | 'ready';
   message: string;
   loadedBytes: number;
   totalBytes: number;
   cached?: boolean;
-}
-
-export type VlmModelId = 'geoagent-v4' | 'qwen35-0.8b' | 'qwen3-vl-2b' | 'qwen35-2b' | 'geoagent-3b';
-export type LoraPackSelection =
-  | 'auto'
-  | 'none'
-  | 'east-asia'
-  | 'north-america'
-  | 'west-central-eu'
-  | 'east-eu-cis'
-  | 'latam'
-  | 'sea-oceania'
-  | 'south-asia'
-  | 'mena-africa';
-
-export interface VlmModelSpec {
-  id: VlmModelId;
-  label: string;
-  repoId: string;
-  approxSizeLabel: string;
-  enableThinkingFlag: boolean;
-  fixedDtype?: 'q4f16' | 'q4';
-  supportsLoraPacks?: boolean;
-  loraRepoBase?: string;
-  loraPackSizeLabel?: string;
-  /** HF revision to load (e.g. a slimmed branch of the repo). */
-  revision?: string;
-  /**
-   * Tied-embedding byte ranges inside the decoder's external data: embeddings are gathered from the int4
-   * lm_head (MatMulNBits, block 32, symmetric) instead of downloading a separate embed_tokens copy.
-   */
-  tiedLmHead?: { dataFile: string; weightOffset: number; scalesOffset: number; rows: number; hidden: number };
-  notes: string;
-}
-
-export interface LoraPackManifestEntry {
-  packId: string;
-  title: string;
-  rank: number;
-  layout: string;
-  bytes: number;
-  baseMedianKm: number;
-  packMedianKm: number;
-  baseHitPct: number;
-  packHitPct: number;
-  baseAdversarialPct?: number;
-  packAdversarialPct?: number;
-  shipApproved?: boolean;
-}
-
-export interface LoraPackManifest {
-  modelId: string;
-  repoId: string;
-  rank: number;
-  layout: string;
-  packs: Record<string, LoraPackManifestEntry>;
-}
-
-export interface VlmProgress {
-  stage: 'downloading' | 'loading' | 'generating' | 'ready';
-  message: string;
-  file?: string;
-  loadedBytes: number;
-  totalBytes: number;
-  percent?: number;
-}
-
-export interface VlmResult {
-  modelId: VlmModelId;
-  modelLabel: string;
-  backend: ActiveBackend;
-  dtype: 'q4f16' | 'q4';
-  text: string;
-  latencyMs: number;
-  tokenCount: number;
-  tokensPerSec: number;
-  groundedWithLeads: boolean;
-  isRoiCrop: boolean;
-  cropWidth: number;
-  cropHeight: number;
-  loraPackId?: string;
 }
 
 export type EvidenceStatus = 'observed' | 'read' | 'inferred' | 'computed';
@@ -434,7 +231,7 @@ export interface EvidenceEntry {
   countryCodes: string[];
   likelihoodRatio: number;
   active: boolean;
-  source: 'lookup' | 'vlm-ocr' | 'manual';
+  source: 'lookup' | 'manual';
 }
 
 export interface ClueMatch {

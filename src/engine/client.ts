@@ -4,12 +4,9 @@ import type {
   AnalysisResult,
   BackendMode,
   CustomProbeResult,
-  EngineSource,
-  VisionPrecision,
-  GeoClipScanResult,
   LoadProgress,
   RegionFilter,
-  RegionalPackResult,
+  VisionPrecision,
 } from './types';
 
 type ProgressListener = (progress: LoadProgress) => void;
@@ -17,23 +14,15 @@ type ProgressListener = (progress: LoadProgress) => void;
 export class StreetClipClient {
   private worker: Worker;
   private nextId = 1;
-  private pending = new Map<
-    number,
-    { resolve: (val: any) => void; reject: (err: Error) => void }
-  >();
+  private pending = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   private progressListeners = new Set<ProgressListener>();
 
   constructor() {
-    this.worker = new Worker(
-      new URL('../workers/streetclip.worker.ts', import.meta.url),
-      { type: 'module' },
-    );
+    this.worker = new Worker(new URL('../workers/streetclip.worker.ts', import.meta.url), { type: 'module' });
     this.worker.onmessage = (event: MessageEvent) => {
       const data = event.data;
       if (data?.type === 'progress') {
-        for (const cb of this.progressListeners) {
-          cb(data.progress as LoadProgress);
-        }
+        for (const cb of this.progressListeners) cb(data.progress as LoadProgress);
         return;
       }
       if (data?.type === 'response') {
@@ -45,9 +34,7 @@ export class StreetClipClient {
       }
     };
     this.worker.onerror = (err) => {
-      for (const [, entry] of this.pending) {
-        entry.reject(new Error(err.message || 'Worker crashed'));
-      }
+      for (const [, entry] of this.pending) entry.reject(new Error(err.message || 'Worker crashed'));
       this.pending.clear();
     };
   }
@@ -65,83 +52,22 @@ export class StreetClipClient {
     });
   }
 
-  init(
-    engineSource: EngineSource,
-    backendMode: BackendMode,
-    visionPrecision: VisionPrecision = 'q4',
-  ): Promise<{ backend: ActiveBackend }> {
+  init(backendMode: BackendMode, visionPrecision: VisionPrecision = 'q4'): Promise<{ backend: ActiveBackend }> {
     const baseUrl = new URL('./', window.location.href).href;
-    return this.call({ type: 'init', engineSource, backendMode, visionPrecision, baseUrl });
+    return this.call({ type: 'init', backendMode, visionPrecision, baseUrl });
   }
 
-  analyze(params: {
-    crops336?: Float32Array[];
-    crops224?: Float32Array[];
-    mode: AnalysisMode;
-    regionFilter?: RegionFilter;
-  }): Promise<AnalysisResult> {
-    const buffers: Transferable[] = [];
-    if (params.crops336) {
-      for (const c of params.crops336) buffers.push(c.buffer);
-    }
-    if (params.crops224) {
-      for (const c of params.crops224) buffers.push(c.buffer);
-    }
-    return this.call(
-      {
-        type: 'analyze',
-        crops336: params.crops336,
-        crops224: params.crops224,
-        mode: params.mode,
-        regionFilter: params.regionFilter,
-      },
-      buffers,
-    );
+  analyze(params: { crops336: Float32Array[]; mode: AnalysisMode; regionFilter?: RegionFilter }): Promise<AnalysisResult> {
+    return this.call({ type: 'analyze', ...params }, params.crops336.map((c) => c.buffer));
   }
 
   rescore(regionFilter?: RegionFilter): Promise<AnalysisResult> {
     return this.call({ type: 'rescore', regionFilter });
   }
 
-  scoreRegionalPack(
-    imageEmbed: Float32Array,
-    packId: string,
-    countryCode?: string,
-  ): Promise<RegionalPackResult> {
+  customProbe(imageEmbed: Float32Array, labels: string[], useStreetTemplate: boolean): Promise<CustomProbeResult> {
     const embedCopy = new Float32Array(imageEmbed);
-    return this.call(
-      { type: 'scoreRegionalPack', imageEmbed: embedCopy, packId, countryCode },
-      [embedCopy.buffer],
-    );
-  }
-
-  scanGeoClipGrid(params: {
-    crops224: Float32Array[];
-    bounds: [number, number, number, number];
-    gridSide?: number;
-  }): Promise<GeoClipScanResult> {
-    const buffers = params.crops224.map((c) => c.buffer);
-    return this.call(
-      {
-        type: 'scanGeoClipGrid',
-        crops224: params.crops224,
-        bounds: params.bounds,
-        gridSide: params.gridSide ?? 40,
-      },
-      buffers,
-    );
-  }
-
-  customProbe(
-    imageEmbed: Float32Array,
-    labels: string[],
-    useStreetTemplate: boolean,
-  ): Promise<CustomProbeResult> {
-    const embedCopy = new Float32Array(imageEmbed);
-    return this.call(
-      { type: 'customProbe', imageEmbed: embedCopy, labels, useStreetTemplate },
-      [embedCopy.buffer],
-    );
+    return this.call({ type: 'customProbe', imageEmbed: embedCopy, labels, useStreetTemplate }, [embedCopy.buffer]);
   }
 
   clearCache(): Promise<boolean> {

@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defaultClientConditions, defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import type { Plugin } from 'vite';
@@ -22,21 +22,14 @@ const evalDump = (): Plugin => ({
   },
 });
 
+// Builds straight into the toolkit folder the portal links (../autobolt), with relative paths so it works from
+// any sub-path. No COOP/COEP headers: ONNX Runtime runs single-threaded, so nothing needs SharedArrayBuffer.
 export default defineConfig({
   base: './',
   plugins: [react(), evalDump()],
-  server: {
-    headers: {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'credentialless',
-    },
-  },
-  preview: {
-    headers: {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'credentialless',
-    },
-  },
+  // Use ONNX Runtime's builds that fetch their 27 MiB WebAssembly file at run time (from jsDelivr, see the worker)
+  // instead of bundling it: the site cannot host files over 25 MiB.
+  resolve: { conditions: ['onnxruntime-web-use-extern-wasm', ...defaultClientConditions] },
   optimizeDeps: {
     exclude: ['onnxruntime-web', '@huggingface/transformers'],
   },
@@ -45,5 +38,7 @@ export default defineConfig({
   },
   build: {
     target: 'esnext',
+    outDir: '../autobolt',
+    emptyOutDir: true,
   },
 });

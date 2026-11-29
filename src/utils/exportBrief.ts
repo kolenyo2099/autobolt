@@ -1,141 +1,64 @@
-import type { AnalysisResult, EvidenceEntry, ExifMetadata, VlmResult } from '../engine/types';
+import type { AnalysisResult, EvidenceEntry, ExifMetadata } from '../engine/types';
 import { haversineDistanceKm } from '../engine/exif';
+
+const fmt = (lat: number, lng: number) => `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
 
 export function buildMarkdownBrief(
   result: AnalysisResult,
   imageName: string,
   exif: ExifMetadata | null,
   gpsRevealed: boolean,
-  vlmResult?: VlmResult | null,
-  evidenceEntries?: EvidenceEntry[],
+  evidenceEntries: EvidenceEntry[],
+  modelLabel: string,
+  measured: string,
 ): string {
-  const topCountries = result.countries.slice(0, 5);
-  const topRegions = result.regionsHierarchical.slice(0, 5);
-  const topCities = result.citiesHierarchical.slice(0, 5);
-  const activeEvidence = (evidenceEntries ?? []).filter((e) => e.active);
-
+  const g = result.geocell;
+  const active = evidenceEntries.filter((e) => e.active);
   const lines: string[] = [
-    `# Investigations Lab's AutoBolt — Geolocation Lead Brief`,
+    `# AutoBolt leads for ${imageName}`,
     ``,
-    `- **Image:** ${imageName}`,
-    `- **Analysis Mode:** ${result.mode} (${result.cropCount} crop${result.cropCount > 1 ? 's' : ''})`,
-    `- **Runtime:** ${result.backend.toUpperCase()} (${result.latencyMs.toFixed(0)} ms, 100% in-browser)`,
-    `- **Confidence Tiers:** Overall ${result.confidence.tier} · Country: ${result.confidence.levels.country} · Region: ${result.confidence.levels.region} · City: ${result.confidence.levels.city}`,
-    ...(result.confidence.bimodalWarning
-      ? [
-          `- **Competing Clusters:** ${result.confidence.bimodalWarning.hotspotA} vs ${result.confidence.bimodalWarning.hotspotB} (${result.confidence.bimodalWarning.separationKm} km apart)`,
-        ]
-      : []),
+    `These are leads from an image model, not a location. ${measured}`,
     ``,
-    `## Investigative Summary`,
-    result.confidence.brief,
-    ...(activeEvidence.length > 0
-      ? [
-          ``,
-          `## Applied Evidence Board (Bayesian Likelihood Ratios)`,
-          ...activeEvidence.map(
-            (ev) => `- **[${ev.status.toUpperCase()}]** ${ev.label} (${ev.detail}, LR=${ev.likelihoodRatio.toFixed(1)}×)`,
-          ),
-        ]
-      : []),
-    ``,
-    `## Top Country Leads`,
-    ...topCountries.map(
-      (c) => `${c.rank}. **${c.name}** (${c.code}) — ${(c.prob * 100).toFixed(1)}% · Drives ${c.driving} · ${c.scripts.join(', ')}`,
-    ),
-    ...(result.geocell
-      ? [
-          ``,
-          `## Continuous Coordinate Estimate (OSV-5M 5,000-Cell Probe)`,
-          `- **Estimated Position:** \`${result.geocell.lat.toFixed(4)}, ${result.geocell.lng.toFixed(4)}\` (±${Math.round(result.geocell.spreadKm)} km spread)`,
-          ...result.geocell.hotspots.map(
-            (h, i) =>
-              `${i + 1}. \`${h.lat.toFixed(3)}, ${h.lng.toFixed(3)}\` (${(h.prob * 100).toFixed(1)}%)${h.nearestCity ? ` — near ${h.nearestCity}, ${h.nearestCountry}` : ''}`,
-          ),
-        ]
-      : []),
-    ``,
-    `## Top Regional Leads (Hierarchical)`,
-    ...topRegions.map(
-      (r, idx) => `${idx + 1}. **${r.name}**, ${r.countryName} — ${(r.hierarchicalProb * 100).toFixed(1)}%`,
-    ),
-    ``,
-    `## Top City / Town Leads (Hierarchical)`,
-    ...topCities.map(
-      (c, idx) =>
-        `${idx + 1}. **${c.name}** (${c.region}, ${c.countryName}) — ${(c.hierarchicalProb * 100).toFixed(1)}% · \`${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}\``,
-    ),
-    ``,
-    `## Visual & Environmental Leads`,
-    ...result.visualAxes.map(
-      (axis) => `- **${axis.title}:** ${axis.topItem.label} (${(axis.topItem.prob * 100).toFixed(1)}%)`,
-    ),
+    `- Model: StreetCLIP with the 5,000-cell geocell head (${modelLabel}), run in the browser on ${result.backend.toUpperCase()}`,
+    `- Framing: ${result.mode === 'center' ? 'centre square' : result.mode === 'multicrop' ? 'three crops across the width' : 'a box drawn on the photo'}`,
+    ...(result.regionFilter?.countryCode ? [`- Leads limited to: ${result.regionFilter.regionName}`] : []),
+    `- Generated: ${new Date().toISOString()}`,
   ];
-
-  if (gpsRevealed && exif?.gps && topCities[0]) {
-    const errKm = haversineDistanceKm(
-      exif.gps.lat,
-      exif.gps.lng,
-      topCities[0].lat,
-      topCities[0].lng,
-    );
-    lines.push(
-      ``,
-      `## EXIF Ground-Truth Check`,
-      `- **Actual Coordinates:** ${exif.gps.lat.toFixed(5)}, ${exif.gps.lng.toFixed(5)}`,
-      `- **Distance to Top-1 City (${topCities[0].name}):** ${errKm.toFixed(1)} km`,
+  if (g) {
+    lines.push(``, `## Model estimate`, `${fmt(g.lat, g.lng)}${g.nearestCity ? `, nearest listed city ${g.nearestCity}, ${g.nearestCountry}` : ''}`);
+    lines.push(``, `## Ranked leads`);
+    g.hotspots.forEach((h, i) =>
+      lines.push(`${i + 1}. ${fmt(h.lat, h.lng)}${h.nearestCity ? ` (nearest listed city ${h.nearestCity}, ${h.nearestCountry})` : ''}, ${(h.prob * 100).toFixed(1)}% of the model's weight`),
     );
   }
-
-  if (vlmResult?.text) {
-    lines.push(
-      ``,
-      `## Deep VLM Clue Check (${vlmResult.modelLabel})`,
-      `- **Runtime:** ${vlmResult.backend.toUpperCase()} (${vlmResult.dtype.toUpperCase()}, ${(vlmResult.latencyMs / 1000).toFixed(1)} s, ${vlmResult.tokensPerSec.toFixed(1)} tok/s)`,
-      ``,
-      vlmResult.text,
-    );
+  lines.push(``, `## Countries`);
+  result.countries.slice(0, 5).forEach((c) => lines.push(`${c.rank}. ${c.name}, ${(c.prob * 100).toFixed(1)}%`));
+  if (active.length) {
+    lines.push(``, `## Clues applied to the country list`);
+    active.forEach((e) => lines.push(`- ${e.label}`));
   }
-
+  lines.push(``, `## What the model sees`);
+  result.visualAxes.forEach((a) => lines.push(`- ${a.title}: ${a.topItem.label}`));
+  if (gpsRevealed && exif?.gps && g) {
+    const km = haversineDistanceKm(exif.gps.lat, exif.gps.lng, g.lat, g.lng);
+    lines.push(``, `## GPS in the file`, `${fmt(exif.gps.lat, exif.gps.lng)}, ${Math.round(km)} km from the model estimate`);
+  }
   return lines.join('\n');
 }
 
-export function downloadJsonBrief(
-  result: AnalysisResult,
-  imageName: string,
-  vlmResult?: VlmResult | null,
-  evidenceEntries?: EvidenceEntry[],
-): void {
+export function downloadJsonBrief(result: AnalysisResult, imageName: string, evidenceEntries: EvidenceEntry[]): void {
   const payload = {
     image: imageName,
     generatedAt: new Date().toISOString(),
-    runtime: {
-      backend: result.backend,
-      latencyMs: result.latencyMs,
-      mode: result.mode,
-      cropCount: result.cropCount,
-    },
-    confidence: result.confidence,
-    evidenceBoard: (evidenceEntries ?? []).filter((e) => e.active),
+    runtime: { backend: result.backend, latencyMs: result.latencyMs, mode: result.mode, cropCount: result.cropCount },
+    regionFilter: result.regionFilter,
     geocell: result.geocell
-      ? {
-          lat: result.geocell.lat,
-          lng: result.geocell.lng,
-          spreadKm: result.geocell.spreadKm,
-          hotspots: result.geocell.hotspots,
-        }
+      ? { lat: result.geocell.lat, lng: result.geocell.lng, spreadKm: result.geocell.spreadKm, hotspots: result.geocell.hotspots }
       : undefined,
-    topCountries: result.countries.slice(0, 10),
-    topRegionsHierarchical: result.regionsHierarchical.slice(0, 10),
-    topCitiesHierarchical: result.citiesHierarchical.slice(0, 10),
-    visualAxes: result.visualAxes.map((a) => ({
-      id: a.id,
-      title: a.title,
-      topLeads: a.items.slice(0, 4),
-    })),
-    vlmClueCheck: vlmResult ?? undefined,
+    countries: result.countries.slice(0, 10).map(({ code, name, prob }) => ({ code, name, prob })),
+    appliedClues: evidenceEntries.filter((e) => e.active),
+    visualClues: result.visualAxes.map((a) => ({ id: a.id, title: a.title, top: a.items.slice(0, 4) })),
   };
-
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

@@ -1,19 +1,17 @@
-// Dev-only end-to-end harness (eval.html): runs the app's real StreetCLIP worker and VLM client on the
-// held-out test photos so "StreetCLIP alone" vs "StreetCLIP + VLM" can be scored offline
-// (scripts/eval/score_e2e.py). Not part of the production build (vite builds index.html only).
+// Dev-only end-to-end harness (eval.html): runs the app's real StreetCLIP worker on the held-out test photos so the
+// geocell answer can be scored offline with scripts/eval/score_e2e.py. This is how the accuracy figures shown in the
+// app were measured. Not part of the production build (vite builds index.html only).
+// Needs the test split in data/eval_v4b/ and `pnpm dev`; results are saved to data/eval_runs/<key>.json.
 import { StreetClipClient } from './engine/client';
-import { buildContextLeadSummary } from './engine/leadSummary';
-import { extractVlmImageRgb, preprocessCenterCrop, preprocessMultiCrop } from './engine/preprocess';
-import type { AnalysisMode, EngineSource, LoraPackSelection, VlmModelId } from './engine/types';
-import { VlmClient } from './engine/vlmClient';
+import { preprocessCenterCrop, preprocessMultiCrop } from './engine/preprocess';
+import type { AnalysisMode, VisionPrecision } from './engine/types';
 
 interface Item { id: string; packId: string; image_rel: string }
 type Rec = Record<string, unknown>;
 
 const state = { running: false, done: 0, total: 0, error: '', key: '' };
 const results: Record<string, Rec[]> = {};
-let sc: { client: StreetClipClient; engine: EngineSource } | null = null;
-let vc: VlmClient | null = null;
+let sc: { client: StreetClipClient; precision: VisionPrecision } | null = null;
 
 async function loadItems(perPack: number, split: string): Promise<Item[]> {
   const all = (await (await fetch(`/data/eval_v4b/${split}.json`)).json()) as Item[];
@@ -21,59 +19,44 @@ async function loadItems(perPack: number, split: string): Promise<Item[]> {
   return all.filter((x) => (seen[x.packId] = (seen[x.packId] ?? 0) + 1) <= perPack);
 }
 
-async function streetclip(engine: EngineSource) {
-  if (!sc || sc.engine !== engine) {
+async function streetclip(precision: VisionPrecision) {
+  if (!sc || sc.precision !== precision) {
+    sc?.client.dispose();
     const client = new StreetClipClient();
-    await client.init(engine, 'auto');
-    sc = { client, engine };
+    await client.init('auto', precision);
+    sc = { client, precision };
   }
   return sc.client;
 }
 
-async function run(opts: {
-  key: string; perPack?: number; split?: string; engine?: EngineSource; mode?: AnalysisMode;
-  vlm?: VlmModelId | null; loraPack?: LoraPackSelection;
-}) {
-  const { key, perPack = 240, split = 'regional_test_v4b', engine = 'local-q4', mode = 'center', vlm = null, loraPack = 'none' } = opts;
+async function run(opts: { key: string; perPack?: number; split?: string; precision?: VisionPrecision; mode?: AnalysisMode }) {
+  const { key, perPack = 240, split = 'regional_test_v4b', precision = 'q4', mode = 'center' } = opts;
   Object.assign(state, { running: true, done: 0, total: 0, error: '', key });
   results[key] = [];
   try {
     const items = await loadItems(perPack, split);
     state.total = items.length;
-    const client = await streetclip(engine);
+    const client = await streetclip(precision);
     for (const it of items) {
       const bmp = await createImageBitmap(await (await fetch(`/data/eval_v4b/${it.image_rel}`)).blob());
-      const needs224 = engine === 'osv5m-q4' || engine === 'dual-q4';
-      const crop = (s: number) => (mode === 'multicrop' ? preprocessMultiCrop(bmp, s) : [preprocessCenterCrop(bmp, s)]);
-      const a = await client.analyze({ crops336: engine !== 'osv5m-q4' ? crop(336) : undefined, crops224: needs224 ? crop(224) : undefined, mode });
+      const crops336 = mode === 'multicrop' ? preprocessMultiCrop(bmp, 336) : [preprocessCenterCrop(bmp, 336)];
+      const a = await client.analyze({ crops336, mode });
       const r = a.regionsHierarchical[0];
       const c = a.citiesHierarchical[0];
-      const rec: Rec = {
+      results[key].push({
         id: it.id,
         country: a.countries[0]?.name, countryProb: a.countries[0]?.prob,
         region: r ? { name: r.name, country: r.countryName, lat: r.lat, lng: r.lng } : null,
         city: c ? { name: c.name, region: c.region, country: c.countryName, lat: c.lat, lng: c.lng } : null,
         geocell: a.geocell ? { lat: a.geocell.lat, lng: a.geocell.lng, spreadKm: a.geocell.spreadKm } : null,
-      };
-      if (vlm) {
-        vc ??= new VlmClient();
-        const country = a.countries[0];
-        const { data, width, height } = extractVlmImageRgb(bmp, null, 448);
-        const out = await vc.analyze({
-          modelId: vlm, imageData: data, width, height,
-          contextLeadSummary: buildContextLeadSummary(a, null),
-          loraPack, packCountryHint: country && country.prob >= 0.6 ? country.name : undefined,
-        });
-        rec.vlmText = out.text;
-        rec.vlmPack = out.loraPackId ?? null;
-      }
+        hotspots: a.geocell?.hotspots.map((h) => ({ lat: h.lat, lng: h.lng })) ?? [],
+      });
       bmp.close();
-      results[key].push(rec);
       state.done++;
       if (state.done % 200 === 0) await save(key);
     }
   } catch (e) {
-    state.error = e instanceof Error ? `${e.message}` : String(e);
+    state.error = e instanceof Error ? e.message : String(e);
   } finally {
     await save(key);
     state.running = false;

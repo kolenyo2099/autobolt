@@ -3,17 +3,13 @@ import type {
   AnalysisMode,
   AnalysisResult,
   ConfidenceSummary,
-  EngineSource,
   GeocellHotspot,
   GeocellPoint,
   GeocellPrediction,
   LeadsCatalog,
   RegionFilter,
-  RegionalGazetteerPackMeta,
-  RegionalPackResult,
   ScoredCity,
   ScoredCountry,
-  ScoredRegionalPlace,
   ScoredRegion,
   ScoredVisualAxis,
 } from './types';
@@ -351,263 +347,6 @@ export function scoreGeocellEmbedding(
   };
 }
 
-function getOsv5mSubcellLatLng(
-  cellIdx: number,
-  regOffsets: Float32Array,
-  quadtreeF32: Float32Array,
-): [number, number] {
-  const base = cellIdx * 6;
-  const meanLat = quadtreeF32[base];
-  const meanLon = quadtreeF32[base + 1];
-  const upLat = quadtreeF32[base + 2];
-  const upLon = quadtreeF32[base + 3];
-  const downLat = quadtreeF32[base + 4];
-  const downLon = quadtreeF32[base + 5];
-
-  const offLat = regOffsets[cellIdx * 2];
-  const offLon = regOffsets[cellIdx * 2 + 1];
-  const sLat = offLat > 0 ? upLat : downLat;
-  const sLon = offLon > 0 ? upLon : downLon;
-
-  const normLat = Math.max(-1, Math.min(1, meanLat + offLat * sLat));
-  const normLon = Math.max(-1, Math.min(1, meanLon + offLon * sLon));
-  return [normLat * 90, normLon * 180];
-}
-
-/**
- * Scores OSV-5M Baseline ONNX outputs (11,399 quadtree logits + sub-cell reg offsets)
- * and optionally derives country/region/city rankings for standalone OSV-5M mode.
- */
-export function scoreOsv5mOutputs(
-  classLogits: Float32Array,
-  regOffsets: Float32Array,
-  quadtreeF32: Float32Array,
-  catalog: LeadsCatalog,
-  meta: {
-    latencyMs: number;
-    cropCount: number;
-    mode: AnalysisMode;
-    backend: ActiveBackend;
-    regionFilter?: RegionFilter;
-  },
-): AnalysisResult {
-  const nCells = classLogits.length;
-  const mask = buildRegionCellMask(
-    nCells,
-    (idx) => getOsv5mSubcellLatLng(idx, regOffsets, quadtreeF32),
-    meta.regionFilter,
-    catalog,
-  );
-  const maskedLogits = new Float32Array(nCells);
-  for (let i = 0; i < nCells; i++) {
-    maskedLogits[i] = mask && mask[i] === 0 ? -1e9 : classLogits[i];
-  }
-  const probs = softmax(maskedLogits);
-  const countryNameByCode = new Map(catalog.countries.map((c) => [c.code, c.name]));
-
-  let topIdx = 0;
-  let topProb = -1;
-  for (let i = 0; i < nCells; i++) {
-    if (mask && mask[i] === 0) continue;
-    if (probs[i] > topProb) {
-      topProb = probs[i];
-      topIdx = i;
-    }
-  }
-
-  const [estLat, estLng] = getOsv5mSubcellLatLng(topIdx, regOffsets, quadtreeF32);
-  const topCellLat = quadtreeF32[topIdx * 6] * 90;
-  const topCellLng = quadtreeF32[topIdx * 6 + 1] * 180;
-
-  const indices = Array.from({ length: nCells }, (_, i) => i).filter((i) => !mask || mask[i] === 1);
-  indices.sort((a, b) => probs[b] - probs[a]);
-  const top120 = indices.slice(0, 120);
-
-  const spreadKm = computeWeightedRadius68(estLat, estLng, top120, probs, (idx) =>
-    getOsv5mSubcellLatLng(idx, regOffsets, quadtreeF32),
-  );
-
-  const heatmap: GeocellPoint[] = [];
-  for (let k = 0; k < top120.length; k++) {
-    const idx = top120[k];
-    const p = probs[idx];
-    if (p < 0.0005 && heatmap.length >= 12) break;
-    const [lat, lng] = getOsv5mSubcellLatLng(idx, regOffsets, quadtreeF32);
-    heatmap.push({ cellId: idx, lat, lng, prob: p });
-  }
-
-  const hotspots: GeocellHotspot[] = [];
-  for (const idx of top120) {
-    const [lat, lng] = getOsv5mSubcellLatLng(idx, regOffsets, quadtreeF32);
-    const tooClose = hotspots.some((h) => haversineKm(h.lat, h.lng, lat, lng) < 120);
-    if (tooClose) continue;
-    const nearest = findNearestCatalogCity(lat, lng, catalog, countryNameByCode);
-    hotspots.push({
-      cellId: idx,
-      lat,
-      lng,
-      prob: probs[idx],
-      ...nearest,
-    });
-    if (hotspots.length >= 5) break;
-  }
-
-  const nearestToEst = findNearestCatalogCity(estLat, estLng, catalog, countryNameByCode);
-  const geocell: GeocellPrediction = {
-    source: 'osv5m-11k',
-    numCells: nCells,
-    lat: estLat,
-    lng: estLng,
-    topCellLat,
-    topCellLng,
-    topCellProb: topProb,
-    spreadKm,
-    hotspots,
-    heatmap,
-    ...nearestToEst,
-  };
-
-  // Derive spatial country/region/city rankings from the top 120 OSV-5M cells
-  const countryWeights = new Float32Array(catalog.countries.length);
-  const regionWeights = new Float32Array(catalog.regions.length);
-  const cityWeights = new Float32Array(catalog.cities.length);
-
-  let top120Mass = 0;
-  for (const idx of top120) {
-    const p = probs[idx];
-    top120Mass += p;
-    const [lat, lng] = getOsv5mSubcellLatLng(idx, regOffsets, quadtreeF32);
-
-    // Closest city gets weight (or split via soft inverse distance to top nearby city)
-    let bestCityIdx = -1;
-    let bestCityDist = Infinity;
-    for (let c = 0; c < catalog.cities.length; c++) {
-      const d = haversineKm(lat, lng, catalog.cities[c].lat, catalog.cities[c].lng);
-      if (d < bestCityDist) {
-        bestCityDist = d;
-        bestCityIdx = c;
-      }
-    }
-    if (bestCityIdx >= 0) {
-      cityWeights[bestCityIdx] += p;
-      const cc = catalog.cities[bestCityIdx].countryCode;
-      const cIdx = catalog.countries.findIndex((x) => x.code === cc);
-      if (cIdx >= 0) countryWeights[cIdx] += p;
-    }
-
-    let bestRegIdx = -1;
-    let bestRegDist = Infinity;
-    for (let r = 0; r < catalog.regions.length; r++) {
-      const d = haversineKm(lat, lng, catalog.regions[r].lat, catalog.regions[r].lng);
-      if (d < bestRegDist) {
-        bestRegDist = d;
-        bestRegIdx = r;
-      }
-    }
-    if (bestRegIdx >= 0) {
-      regionWeights[bestRegIdx] += p;
-    }
-  }
-
-  const normMass = top120Mass > 0 ? top120Mass : 1;
-
-  const countries: ScoredCountry[] = catalog.countries
-    .map((c, idx) => ({
-      ...c,
-      score: countryWeights[idx] / normMass,
-      prob: countryWeights[idx] / normMass,
-      rank: 0,
-    }))
-    .sort((a, b) => b.prob - a.prob)
-    .map((c, idx) => ({ ...c, rank: idx + 1 }));
-
-  const top3Codes = new Set(countries.slice(0, 3).map((c) => c.code));
-
-  const baseRegions = catalog.regions.map((r, idx) => ({
-    ...r,
-    countryName: countryNameByCode.get(r.countryCode) ?? r.countryCode,
-    score: regionWeights[idx] / normMass,
-    prob: regionWeights[idx] / normMass,
-    hierarchicalProb: regionWeights[idx] / normMass,
-    rank: 0,
-  }));
-
-  const regionsGlobal: ScoredRegion[] = [...baseRegions]
-    .sort((a, b) => b.prob - a.prob)
-    .map((r, idx) => ({ ...r, rank: idx + 1 }));
-  const regionsHierarchical: ScoredRegion[] = [...baseRegions]
-    .filter((r) => top3Codes.has(r.countryCode))
-    .sort((a, b) => b.hierarchicalProb - a.hierarchicalProb)
-    .map((r, idx) => ({ ...r, rank: idx + 1 }));
-
-  const baseCities = catalog.cities.map((c, idx) => ({
-    ...c,
-    countryName: countryNameByCode.get(c.countryCode) ?? c.countryCode,
-    score: cityWeights[idx] / normMass,
-    prob: cityWeights[idx] / normMass,
-    hierarchicalProb: cityWeights[idx] / normMass,
-    rank: 0,
-  }));
-
-  const citiesGlobal: ScoredCity[] = [...baseCities]
-    .sort((a, b) => b.prob - a.prob)
-    .map((c, idx) => ({ ...c, rank: idx + 1 }));
-  const citiesHierarchical: ScoredCity[] = [...baseCities]
-    .filter((c) => top3Codes.has(c.countryCode))
-    .sort((a, b) => b.hierarchicalProb - a.hierarchicalProb)
-    .map((c, idx) => ({ ...c, rank: idx + 1 }));
-
-  const topC = countries[0];
-  const topCity = citiesHierarchical[0] ?? citiesGlobal[0];
-  const top1Prob = topC?.prob ?? 0;
-  const top2Prob = countries[1]?.prob ?? 0;
-  const top1Margin = Math.max(0, top1Prob - top2Prob);
-
-  let entropy = 0;
-  for (const c of countries) {
-    if (c.prob > 1e-12) entropy -= c.prob * Math.log(c.prob);
-  }
-  const entropyNormalized = Math.min(1, entropy / Math.log(Math.max(2, countries.length)));
-
-  const tier: ConfidenceSummary['tier'] =
-    top1Prob >= 0.45 && top1Margin >= 0.18
-      ? 'High Signal'
-      : top1Prob >= 0.22 || top1Margin >= 0.08
-        ? 'Moderate Lead'
-        : 'Ambiguous';
-
-  const brief = topC && topCity
-    ? `OSV-5M Baseline localizes this view near ${topCity.name}, ${topC.name} (${estLat.toFixed(2)}°, ${estLng.toFixed(2)}°, top cell ${(topProb * 100).toFixed(1)}%). Switch to Dual Mode to add StreetCLIP visual clues and custom text probes.`
-    : `OSV-5M Baseline estimates coordinates (${estLat.toFixed(2)}°, ${estLng.toFixed(2)}°).`;
-
-  return {
-    imageEmbed: new Float32Array(0),
-    engineSource: 'osv5m-q4',
-    hasVisualClues: false,
-    countries,
-    regionsGlobal,
-    regionsHierarchical,
-    citiesGlobal,
-    citiesHierarchical,
-    visualAxes: [],
-    confidence: {
-      tier,
-      levels: computeConfidenceLevels(countries, regionsHierarchical, citiesHierarchical),
-      bimodalWarning: detectBimodalHotspots(geocell),
-      entropyNormalized,
-      top1Margin,
-      top1Prob,
-      brief,
-    },
-    geocell,
-    regionFilter: meta.regionFilter,
-    latencyMs: meta.latencyMs,
-    cropCount: meta.cropCount,
-    mode: meta.mode,
-    backend: meta.backend,
-  };
-}
-
 export function computeConfidenceLevels(
   countries: ScoredCountry[],
   regionsHierarchical: ScoredRegion[],
@@ -720,21 +459,19 @@ export function buildConfidenceSummary(
 
 /**
  * Executes StreetCLIP hierarchical linear probing (Country -> Region -> City),
- * 6 independent visual-clue axes, and optional OSV-5M 5k/11k coordinate probing.
+ * 6 independent visual-clue axes, and the 5,000-cell geocell coordinate head.
  */
 export function scoreImageEmbedding(
   rawImageEmbed: Float32Array,
   catalog: LeadsCatalog,
   embeddings: Float32Array,
   meta: {
-    engineSource: EngineSource;
     latencyMs: number;
     cropCount: number;
     mode: AnalysisMode;
     backend: ActiveBackend;
     geocellHead?: Float32Array | null;
     geocellCoords?: Float32Array | null;
-    osv5mOverride?: GeocellPrediction | null;
     regionFilter?: RegionFilter;
   },
 ): AnalysisResult {
@@ -860,8 +597,8 @@ export function scoreImageEmbedding(
     };
   });
 
-  // 5. Coordinate Probe (StreetCLIP 5k, or OSV-5M 11k override in Dual Mode)
-  const streetclipGeocell =
+  // 5. Geocell coordinate head (5,000 OSV-5M cells) on the same embedding
+  const geocell =
     meta.geocellHead && meta.geocellCoords
       ? scoreGeocellEmbedding(
           imageEmbed,
@@ -874,26 +611,6 @@ export function scoreImageEmbedding(
         )
       : undefined;
 
-  let geocell = streetclipGeocell;
-  if (meta.osv5mOverride) {
-    geocell = {
-      ...meta.osv5mOverride,
-      secondaryCoord: streetclipGeocell
-        ? {
-            lat: streetclipGeocell.lat,
-            lng: streetclipGeocell.lng,
-            label: 'StreetCLIP 5k',
-            divergenceKm: haversineKm(
-              meta.osv5mOverride.lat,
-              meta.osv5mOverride.lng,
-              streetclipGeocell.lat,
-              streetclipGeocell.lng,
-            ),
-          }
-        : undefined,
-    };
-  }
-
   const confidence = buildConfidenceSummary(
     countries,
     regionsHierarchical,
@@ -904,7 +621,6 @@ export function scoreImageEmbedding(
 
   return {
     imageEmbed,
-    engineSource: meta.engineSource,
     hasVisualClues: true,
     countries,
     regionsGlobal,
@@ -922,155 +638,3 @@ export function scoreImageEmbedding(
   };
 }
 
-/**
- * Scores a dense GeoNames regional gazetteer pack (Admin-1 + cities),
- * optionally masked to a specific `countryCode`.
- */
-export function scoreRegionalGazetteer(
-  rawImageEmbed: Float32Array,
-  packMeta: RegionalGazetteerPackMeta,
-  packEmbeddingsF32: Float32Array,
-  countryCode?: string,
-  latencyMs = 0,
-): RegionalPackResult {
-  const imageEmbed = l2Normalize(rawImageEmbed);
-  const n = packMeta.entries.length;
-  const scores = computeDotScores(imageEmbed, packEmbeddingsF32, 0, n, packMeta.dim);
-  const targetCc = countryCode?.trim().toUpperCase();
-
-  const scoreSubset = (kind: 'region' | 'city'): ScoredRegionalPlace[] => {
-    const indices: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const e = packMeta.entries[i];
-      if (e.kind !== kind) continue;
-      if (targetCc && e.countryCode.toUpperCase() !== targetCc) continue;
-      indices.push(i);
-    }
-    if (indices.length === 0) return [];
-    const subScores = new Float32Array(indices.length);
-    for (let k = 0; k < indices.length; k++) subScores[k] = scores[indices[k]];
-    const subProbs = scoreWithTemperature(subScores, packMeta.logitScale);
-    return indices
-      .map((origIdx, k) => ({
-        ...packMeta.entries[origIdx],
-        score: subScores[k],
-        prob: subProbs[k],
-        rank: 0,
-      }))
-      .sort((a, b) => b.prob - a.prob)
-      .slice(0, 12)
-      .map((item, idx) => ({ ...item, rank: idx + 1 }));
-  };
-
-  return {
-    packId: packMeta.packId,
-    title: packMeta.title,
-    countryCode: targetCc,
-    regions: scoreSubset('region'),
-    cities: scoreSubset('city'),
-    latencyMs,
-  };
-}
-
-/**
- * Scores a GeoCLIP 512-d image embedding against a dense local (lat, lng) grid of 512-d location embeddings.
- */
-export function scoreGeoClipGrid(
-  rawImageEmbed: Float32Array,
-  gridCoordsF32: Float32Array,
-  gridLocEmbedsF32: Float32Array,
-  catalog: LeadsCatalog,
-  logitScale = 100.0,
-): GeocellPrediction {
-  const dim = 512;
-  const nPoints = Math.floor(gridCoordsF32.length / 2);
-  const imageEmbed = l2Normalize(rawImageEmbed);
-  const scores = new Float32Array(nPoints);
-  for (let i = 0; i < nPoints; i++) {
-    const base = i * dim;
-    let dot = 0;
-    for (let d = 0; d < dim; d++) {
-      dot += imageEmbed[d] * gridLocEmbedsF32[base + d];
-    }
-    scores[i] = dot;
-  }
-
-  const probs = scoreWithTemperature(scores, logitScale);
-  let topIdx = 0;
-  let topProb = -1;
-  for (let i = 0; i < nPoints; i++) {
-    if (probs[i] > topProb) {
-      topProb = probs[i];
-      topIdx = i;
-    }
-  }
-
-  const topCellLat = gridCoordsF32[topIdx * 2];
-  const topCellLng = gridCoordsF32[topIdx * 2 + 1];
-
-  // Spherical weighted mean within 150 km of top point
-  let wx = 0;
-  let wy = 0;
-  let wz = 0;
-  let wSum = 0;
-  for (let i = 0; i < nPoints; i++) {
-    const p = probs[i];
-    if (p < 1e-4) continue;
-    const lat = gridCoordsF32[i * 2];
-    const lng = gridCoordsF32[i * 2 + 1];
-    if (haversineKm(topCellLat, topCellLng, lat, lng) <= 150) {
-      const latR = (lat * Math.PI) / 180;
-      const lngR = (lng * Math.PI) / 180;
-      wx += p * Math.cos(latR) * Math.cos(lngR);
-      wy += p * Math.cos(latR) * Math.sin(lngR);
-      wz += p * Math.sin(latR);
-      wSum += p;
-    }
-  }
-
-  const estLat =
-    wSum > 0 ? (Math.atan2(wz / wSum, Math.hypot(wx / wSum, wy / wSum)) * 180) / Math.PI : topCellLat;
-  const estLng = wSum > 0 ? (Math.atan2(wy / wSum, wx / wSum) * 180) / Math.PI : topCellLng;
-
-  const indices = Array.from({ length: nPoints }, (_, i) => i);
-  indices.sort((a, b) => probs[b] - probs[a]);
-  const top140 = indices.slice(0, 140);
-
-  const spreadKm = computeWeightedRadius68(estLat, estLng, top140, probs, (idx) => [
-    gridCoordsF32[idx * 2],
-    gridCoordsF32[idx * 2 + 1],
-  ]);
-
-  const heatmap: GeocellPoint[] = top140.map((idx) => ({
-    cellId: idx,
-    lat: gridCoordsF32[idx * 2],
-    lng: gridCoordsF32[idx * 2 + 1],
-    prob: probs[idx],
-  }));
-
-  const countryNameByCode = new Map(catalog.countries.map((c) => [c.code, c.name]));
-  const hotspots: GeocellHotspot[] = [];
-  for (const idx of top140) {
-    const lat = gridCoordsF32[idx * 2];
-    const lng = gridCoordsF32[idx * 2 + 1];
-    if (hotspots.some((h) => haversineKm(h.lat, h.lng, lat, lng) < 40)) continue;
-    const nearest = findNearestCatalogCity(lat, lng, catalog, countryNameByCode);
-    hotspots.push({ cellId: idx, lat, lng, prob: probs[idx], ...nearest });
-    if (hotspots.length >= 5) break;
-  }
-
-  const nearestToEst = findNearestCatalogCity(estLat, estLng, catalog, countryNameByCode);
-  return {
-    source: 'geoclip-grid',
-    numCells: nPoints,
-    lat: estLat,
-    lng: estLng,
-    topCellLat,
-    topCellLng,
-    topCellProb: topProb,
-    spreadKm,
-    hotspots,
-    heatmap,
-    ...nearestToEst,
-  };
-}
