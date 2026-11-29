@@ -458,7 +458,6 @@ export function App() {
         >
           <div className="imp">
             <div>
-              <p className="eyebrow">Investigations Lab · AutoBolt</p>
               <h1>Suggest where a street photo was taken</h1>
               <p className="lede">
                 AutoBolt compares an outdoor street photo with what the StreetCLIP model learned from street imagery around

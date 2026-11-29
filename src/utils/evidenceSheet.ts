@@ -51,15 +51,15 @@ export async function downloadEvidenceSheetPng(params: {
   canvas.height = H;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  const sans = 'Archivo, system-ui, sans-serif';
-  const mono = '"IBM Plex Mono", ui-monospace, monospace';
+  const sans = '"Public Sans", system-ui, sans-serif';
+  const mono = '"Red Hat Mono", ui-monospace, monospace';
 
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = '#0b1f3a';
+  ctx.fillStyle = '#0f1720';
   ctx.font = `700 24px ${sans}`;
   ctx.fillText(`AutoBolt leads: ${params.imageName}`, 32, 46);
-  ctx.fillStyle = '#5d6a7e';
+  ctx.fillStyle = '#4b5563';
   ctx.font = `14px ${sans}`;
   ctx.fillText(`Generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC in the browser. These are leads, not a location.`, 32, 72);
 
@@ -85,22 +85,22 @@ export async function downloadEvidenceSheetPng(params: {
   // Text, bottom
   let y = 640;
   const g = params.result.geocell;
-  ctx.fillStyle = '#0b1f3a';
+  ctx.fillStyle = '#0f1720';
   ctx.font = `700 20px ${sans}`;
   if (g) {
     ctx.fillText(`Model estimate: ${g.lat.toFixed(4)}, ${g.lng.toFixed(4)}${g.nearestCity ? `, nearest listed city ${g.nearestCity}, ${g.nearestCountry}` : ''}`, 32, y);
     y += 30;
   }
-  ctx.fillStyle = '#33445d';
+  ctx.fillStyle = '#4b5563';
   ctx.font = `15px ${sans}`;
   y = wrapText(ctx, params.measured, 32, y, 1530, 22) + 10;
 
-  ctx.fillStyle = '#0b1f3a';
+  ctx.fillStyle = '#0f1720';
   ctx.font = `700 15px ${sans}`;
   ctx.fillText('Ranked leads', 32, y);
   ctx.fillText('Countries', 900, y);
   ctx.font = `14px ${mono}`;
-  ctx.fillStyle = '#33445d';
+  ctx.fillStyle = '#4b5563';
   g?.hotspots.forEach((h, i) =>
     ctx.fillText(`${i + 1}. ${h.lat.toFixed(3)}, ${h.lng.toFixed(3)}  ${h.nearestCity ? `near ${h.nearestCity}, ${h.nearestCountry}` : ''}`, 32, y + 26 + i * 24),
   );
