@@ -28,14 +28,16 @@ const tell = (progress: LoadProgress) => self.postMessage({ type: 'progress', pr
 
 /** Downloads a file once and keeps it in this browser. */
 async function keep(url: string, stage: LoadProgress['stage'], message: string, quiet = false): Promise<ArrayBuffer> {
-  const cache = 'caches' in self ? await caches.open(CACHE).catch(() => null) : null;
+  // Files of this site stay out of the copy: the areas and the model change together, and an old copy would not fit.
+  const own = url.startsWith(base);
+  const cache = !own && 'caches' in self ? await caches.open(CACHE).catch(() => null) : null;
   const hit = await cache?.match(url);
   if (hit) {
     const buf = await hit.arrayBuffer();
     if (!quiet) tell({ stage, message, loadedBytes: buf.byteLength, totalBytes: buf.byteLength, cached: true });
     return buf;
   }
-  const r = await fetch(url);
+  const r = await fetch(url, own ? { cache: 'no-cache' } : undefined);
   if (!r.ok || !r.body) throw new Error(`The file ${url.split('/').pop()} could not be downloaded (HTTP ${r.status})`);
   const total = Number(r.headers.get('content-length') || 0);
   const chunks: Uint8Array[] = [];

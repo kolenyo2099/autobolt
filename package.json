@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test tests/engine.test.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test tests/engine.test.mjs",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview"
   },

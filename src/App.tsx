@@ -85,10 +85,14 @@ export function App() {
     setError(null);
     const timer = setTimeout(async () => {
       try {
-        const r = await engine.current!.analyze(partsOf(bitmap, framing, box), latest.current);
+        let used = latest.current;
+        const r = await engine.current!.analyze(partsOf(bitmap, framing, box), used);
+        let now: Leads = r;
+        // a country or clue may have been set while the photo was being read
+        while (id === run.current && used !== latest.current) now = await engine.current!.again((used = latest.current));
         if (id !== run.current) return;
         setBackend(r.backend);
-        setLeads(r);
+        setLeads(now);
       } catch (e) {
         if (id === run.current) show(e);
       } finally {
