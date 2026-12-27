@@ -31,7 +31,8 @@ export function Start({ onOpen, error }: Props) {
         <div>
           <h1>Where in the world should I look?</h1>
           <p className="lede">
-            Give AutoBolt an outdoor photo. It shades the part of the world to search first and lists five places to check.
+            Give AutoBolt a photo, and it shades the part of the world to search first and lists five places to check. Photos
+            taken outdoors work best.
           </p>
           <div className={`drop${over ? ' over' : ''}`}>
             <button className="btn pri lg" type="button" onClick={() => file.current?.click()}>Choose a photo</button>
@@ -39,11 +40,11 @@ export function Start({ onOpen, error }: Props) {
             <input ref={file} type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files); e.currentTarget.value = ''; }} />
           </div>
           {error && <p className="imp-msg err" role="alert">{error}</p>}
-          <p className="hint" style={{ marginTop: 10 }}>The first photo downloads the model once ({MODEL.mb} MB).</p>
+          <p className="hint" style={{ marginTop: 10 }}>The first photo downloads the model once ({MODEL.small.mb} MB).</p>
           <ul className="facts">
-            <li><b>{TESTED.held[1]}%</b> of the time, the “8 of 10” area held the true place.</li>
-            <li><b>{TESTED.country}%</b> of the time, the first country was the right one.</li>
-            <li><b>{TESTED.median} km</b> is how far off the first place was for half of the photos. Use it to decide where to look, then confirm the place with other evidence.</li>
+            <li><b>{TESTED.small.held[1]}%</b> of the time, the “8 of 10” area held the true place.</li>
+            <li><b>{TESTED.small.country}%</b> of the time, the first country was the right one.</li>
+            <li><b>{TESTED.small.median} km</b> is how far off the first place was for half of the photos. Use it to decide where to look, then confirm the place with other evidence.</li>
           </ul>
           <About />
         </div>

@@ -19,6 +19,7 @@ const osm = (lat: number, lng: number) => `https://www.openstreetmap.org/#map=9/
 
 export function Results({ record, world, towns, photo, stale }: Props) {
   const { leads, gps, onlyName, clues, framing } = record;
+  const tested = TESTED[leads.model];
   const { countries, places, areas } = leads;
   const [active, setActive] = useState<number | null>(null);
   const [allCountries, setAllCountries] = useState(false);
@@ -26,7 +27,7 @@ export function Results({ record, world, towns, photo, stale }: Props) {
   const [first, ...rest] = countries;
   const others = rest.filter((c) => c.share >= 0.05).slice(0, first.share >= 0.6 ? 2 : 3);
   const wide = areas.find((a) => a.of10 === 8)!;
-  const changed = [onlyName && 'a country', clues.some((c) => c.active) && 'a clue', framing !== 'whole' && 'another framing'].filter(Boolean);
+  const changed = [onlyName && 'a country', clues.some((c) => c.active) && 'a clue', framing !== 'middle' && 'another framing'].filter(Boolean);
 
   const copy = async () => {
     try {
@@ -77,7 +78,7 @@ export function Results({ record, world, towns, photo, stale }: Props) {
         <div className="card-h">
           <div>
             <h2 id="h-places">Places to check first</h2>
-            <p className="sub">For {TESTED.five} of 100 test photos the true place was within 200 km of one of the five.</p>
+            <p className="sub">For {tested.five} of 100 test photos the true place was within 200 km of one of the five.</p>
           </div>
         </div>
         <ol className="leads">
@@ -102,7 +103,7 @@ export function Results({ record, world, towns, photo, stale }: Props) {
         <div className="card-h">
           <div>
             <h2 id="h-countries">Countries</h2>
-            <p className="sub">The first one was right for {TESTED.country} of 100 test photos.</p>
+            <p className="sub">The first one was right for {tested.country} of 100 test photos.</p>
           </div>
         </div>
         <div className="bd">

@@ -3,17 +3,18 @@
     caffeinate -ims uv run --python 3.12 --with mlx --with numpy --with pillow --with onnx --with requests \
         python scripts/areas/teach.py --work ~/autobolt-areas
 
-On an Apple chip; caffeinate keeps the Mac awake meanwhile. Downloads about 12 GB of lists, street photos and models to
-the work folder and reads about 22 GB of other photos. Two to three hours is an estimate, not a measurement.
+On an Apple chip (caffeinate keeps the Mac awake), or on Linux with an Nvidia card and mlx[cuda13]==0.33.0. Downloads
+about 11 GB of lists and street photos to the work folder and reads the other photos from the web. A Colab T4 reads
+14 photos a second, so all 180,000 take about three and a half hours; teaching then takes minutes.
 
 What it does, going on where it stopped when it is started again:
   1. chooses the photos: every country, and no photographer or drive in both the teaching and the test photos
-  2. turns the test photos and a first part of the others into vectors, with the same compressed image models a
-     browser would use, and compares the models
-  3. goes on with the best of the small models: more photos, more settings, and a test on photos kept apart
+  2. turns them into vectors with the same compressed StreetCLIP a browser uses
+  3. teaches new areas on top of the older 5,000 (old_weights.npz and old_places.npz), and tests them on photos kept apart
 
 Everything is written to the work folder and nothing is uploaded. Photos from the web are read in memory and not kept.
-Next: pack.py, then calibrate.mjs. Sources:
+Next: pack.py, then calibrate.mjs. Four other image models were compared with an earlier version of this script
+(commit e97de4a, EXPERIMENT_LOG.md section 10). Sources:
   ordinary photos  MP-16, a geotagged part of YFCC100M (Flickr, Creative Commons), files from the Multimedia Commons
   street photos    OpenStreetView-5M (Mapillary, CC BY-SA 4.0), its test part
 """
@@ -24,7 +25,6 @@ import csv
 import hashlib
 import io
 import json
-import sys
 import threading
 import time
 import zipfile
@@ -35,30 +35,39 @@ import requests
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "common"))
-from geo_utils import MACRO_REGIONS  # noqa: E402
 
 Image.MAX_IMAGE_PIXELS = None
 SEED = 11
 KM = 6371.0
-# wars, occupations and collapsing states of recent years, where the tool has to work and photos with places are rare
+# wars, occupations and upheavals of recent years, where the tool has to work and photos with places are rare
 CRISIS = "UA SY PS YE IQ IR LY SD SS ET CD MM AF HT VE LB SO ML NG IL BD BF CF TD ER".split()
+# parts of the world, so that none of them is forgotten when photos are chosen and results are reported
+REGIONS = {
+    "East Asia": "CN HK JP KR MN MO TW".split(),
+    "North America": "BM CA GL US".split(),
+    "Western and Central Europe": "AD AT AX BE CH DE DK ES FI FO FR GB GI IE IS IT LI LU MC MT NL NO PT SE SM VA".split(),
+    "Eastern Europe, Balkans and Central Asia": "AL AM AZ BA BG BY CY CZ EE GE GR HR HU KG KZ LT LV MD ME MK PL RO RS RU SI SK TJ TM UA UZ XK".split(),
+    "Latin America and Caribbean": (
+        "AG AR AW BB BO BR BS BZ CL CO CR CU CW DM DO EC GD GF GT GY HN HT JM KN LC MX NI PA PE PR PY SR SV TT UY "
+        "VC VE"
+    ).split(),
+    "Southeast Asia and Oceania": "AU BN FJ GU ID KH KI LA MM MY NC NZ PF PG PH SB SG TH TL TO VN VU WS".split(),
+    "South Asia": "AF BD BT IN LK MV NP PK".split(),
+    "Middle East and Africa": (
+        "AE AO BF BH BI BJ BW CD CF CG CI CM CV DJ DZ EG ER ET GA GH GM GN GQ GW IL IQ IR JO KE KM KW LB LR LS LY "
+        "MA MG ML MR MU MW MZ NA NE NG OM PS QA RE RW SA SD SL SN SO SS ST SY SZ TD TG TN TR TZ UG YE ZA ZM ZW"
+    ).split(),
+}
 
 HF = "https://huggingface.co"
 GH = "https://github.com/TIBHannover/GeoEstimation/releases/download/v1.0"
 S3 = "https://multimedia-commons.s3.us-west-2.amazonaws.com/data/images"
 OSV = f"{HF}/datasets/osv5m/osv5m/resolve/main"
 REASON = f"{HF}/datasets/globe-project/MP16-Reason/resolve/main"
-SIG = f"{HF}/onnx-community/siglip2-{{}}-ONNX/resolve/{{}}/onnx/vision_model_q4.onnx"
-MODELS = {  # address and picture size
-    "base256": (SIG.format("base-patch16-256", "d1114256522a37ffa257a0a58017348ab0058db2"), 256),
-    "base384": (SIG.format("base-patch16-384", "99f5d40afb5331b81eecee4bb02c360fbb9cdf8a"), 384),
-    "base512": (SIG.format("base-patch16-512", "323fe16b35d8ced8182f8d9ff5e5ec935dd79bd7"), 512),
-    "so400m": (SIG.format("so400m-patch16-256", "7881d8f282cbd7cdeac1aca6bed493a36d58e713"), 256),
-    "clip": (f"{HF}/kolenyo/autobolt-models/resolve/5db26d38877b1db399c73efcf2deb8158ae2700a/vision_q4.onnx", 336),
-}
-SMALL = ("base256", "base384", "base512")  # 64 to 66 MB each; the others are 278 and 167 MB
-CHUNK = 2048
+# the same model compressed to 167 MB, on which the areas are taught, and to 347 MB, which the page also offers
+MODELS = {k: f"{HF}/kolenyo/autobolt-models/resolve/5db26d38877b1db399c73efcf2deb8158ae2700a/vision_{q}.onnx" for k, q in (("small", "q4"), ("large", "q8"))}
+SIZE = 336  # pixels
+CHUNK = 512
 AGENT = {"User-Agent": "autobolt-areas/1.0"}
 T0 = time.time()
 
@@ -141,7 +150,7 @@ def choose(work, limit):
     lists.mkdir(exist_ok=True)
     rng = np.random.default_rng(SEED)
     country = Countries()
-    region_of = {c: k for k, v in MACRO_REGIONS.items() for c in v["countries"]}
+    region_of = {c: k for k, v in REGIONS.items() for c in v}
 
     # street photos
     fetch(f"{OSV}/test.csv", lists / "osv_test.csv")
@@ -223,8 +232,8 @@ def choose(work, limit):
             ids.append(a[0]), who.append(a[1]), la.append(a[2]), lo.append(a[3]), inside.append(a[7])
     la, lo, inside = (np.array(v, "f8") for v in (la, lo, inside))
     names, person = np.unique(np.array(who), return_inverse=True)
-    codes, cc = np.unique(country(la, lo), return_inverse=True)
-    crisis = np.isin(codes, CRISIS)[cc]
+    codes, land = np.unique(country(la, lo), return_inverse=True)
+    crisis = np.isin(codes, CRISIS)[land]
     lot = np.array([share(k) for k in names])
     before = np.isin(names, list(kept))  # photographers of the published test set
     often = np.zeros(len(names), bool)
@@ -243,7 +252,7 @@ def choose(work, limit):
                 chosen.append((use, kind, i, count / most**0.5))
                 count += 1
 
-    by_country = np.split(np.argsort(cc, kind="stable"), np.cumsum(np.bincount(cc, minlength=len(codes)))[:-1])
+    by_country = np.split(np.argsort(land, kind="stable"), np.cumsum(np.bincount(land, minlength=len(codes)))[:-1])
     for code, rows_c in zip(codes, by_country):
         if not code:
             continue
@@ -267,7 +276,7 @@ def choose(work, limit):
     flick = {}
     for use, kind, i, turn in chosen:
         if ids[i] in link:
-            flick.setdefault((use, kind), []).append((turn, {"kind": kind, "use": use, "id": ids[i], "lat": round(la[i], 5), "lon": round(lo[i], 5), "cc": str(codes[cc[i]]), "url": link[ids[i]]}))
+            flick.setdefault((use, kind), []).append((turn, {"kind": kind, "use": use, "id": ids[i], "lat": round(la[i], 5), "lon": round(lo[i], 5), "cc": str(codes[land[i]]), "url": link[ids[i]]}))
     for (use, _), v in flick.items():
         if use != "teach":
             photos += [p for _, p in v]
@@ -298,16 +307,13 @@ CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], "f4")
 CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], "f4")
 
 
-def shape_up(img, size):
-    """The same preparation as in the browser (src/engine/preprocess.ts)."""
-    if size == 336:
-        w, h = img.size
-        k = size / min(w, h)
-        img = img.resize((max(size, int(w * k)), max(size, int(h * k))), Image.BICUBIC)
-        w, h = img.size
-        x, y = (w - size) // 2, (h - size) // 2
-        return np.asarray(img.crop((x, y, x + size, y + size)))
-    return np.asarray(img.resize((size, size), Image.BILINEAR))
+def shape_up(img):
+    """The largest square in the middle, prepared as in the browser (src/engine/preprocess.ts)."""
+    w, h = img.size
+    k = SIZE / min(w, h)
+    img = img.resize((max(SIZE, int(w * k)), max(SIZE, int(h * k))), Image.BICUBIC)
+    x, y = (img.size[0] - SIZE) // 2, (img.size[1] - SIZE) // 2
+    return np.asarray(img.crop((x, y, x + SIZE, y + SIZE)))
 
 
 def runner(path):
@@ -329,15 +335,14 @@ def runner(path):
     return lambda x: np.concatenate([s.run([name], {s.get_inputs()[0].name: x[i : i + 1]})[0].reshape(1, -1) for i in range(len(x))])
 
 
-def read(work, photos, models, minutes=0, chunk=CHUNK, batch=64):
-    (work / "models").mkdir(exist_ok=True)
+def read(work, photos, minutes=0, batch=16, model="small"):
     (work / "vectors").mkdir(exist_ok=True)
-    run = {m: runner(fetch(MODELS[m][0], work / "models" / f"{m}.onnx")) for m in models}
+    run = runner(fetch(MODELS[model], work / f"{model}.onnx"))
     zips = {}
     tls = requests.Session()
     tls.headers.update(AGENT)
     tls.mount("https://", requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=64, max_retries=2))
-    lock, sizes, load = threading.Lock(), sorted({MODELS[m][1] for m in models}), [0]
+    lock, load = threading.Lock(), [0]
 
     def one(p):
         try:
@@ -355,47 +360,37 @@ def read(work, photos, models, minutes=0, chunk=CHUNK, batch=64):
             img = Image.open(io.BytesIO(raw)).convert("RGB")
             if min(img.size) < 100:
                 return None
-            return [shape_up(img, s) for s in sizes]
+            return shape_up(img)
         except Exception:  # a broken or missing photo is left out
             return None
 
     t0, done = time.time(), 0
     with cf.ThreadPoolExecutor(48) as pool:
         ahead = None
-        starts = [k for k in range(0, len(photos), chunk) if not all((work / "vectors" / f"{m}_{k:07d}.npz").exists() for m in models)]
+        starts = [k for k in range(0, len(photos), CHUNK) if not (work / "vectors" / f"{model}_{k:07d}.npz").exists()]
         for j, k in enumerate(starts):
             if minutes and (time.time() - t0) / 60 > minutes and photos[k]["use"] == "teach":
                 say("the time for reading is used up")
                 break
-            jobs = ahead or [pool.submit(one, p) for p in photos[k : k + chunk]]
-            ahead = [pool.submit(one, p) for p in photos[starts[j + 1] : starts[j + 1] + chunk]] if j + 1 < len(starts) else None
+            jobs = ahead or [pool.submit(one, p) for p in photos[k : k + CHUNK]]
+            ahead = [pool.submit(one, p) for p in photos[starts[j + 1] : starts[j + 1] + CHUNK]] if j + 1 < len(starts) else None
             got = [f.result() for f in jobs]
             ok = np.array([i for i, g in enumerate(got) if g is not None], "i4")
-            for m in models:
-                size = MODELS[m][1]
-                pix = np.stack([got[i][sizes.index(size)] for i in ok])
-                out = []
-                for b in range(0, len(pix), batch):
-                    x = pix[b : b + batch].astype("f4") / 255
-                    x = (x - CLIP_MEAN) / CLIP_STD if size == 336 else (x - 0.5) / 0.5
-                    v = run[m](x.transpose(0, 3, 1, 2))
-                    out.append(v / np.linalg.norm(v, axis=1, keepdims=True))
-                tmp = work / "vectors" / f"{m}_{k:07d}.tmp.npz"
-                np.savez(tmp, v=np.concatenate(out).astype("f2"), i=ok + k)
-                tmp.rename(work / "vectors" / f"{m}_{k:07d}.npz")
+            pix, out = np.stack([got[i] for i in ok]), []
+            for b in range(0, len(pix), batch):
+                v = run(((pix[b : b + batch].astype("f4") / 255 - CLIP_MEAN) / CLIP_STD).transpose(0, 3, 1, 2))
+                out.append(v / np.linalg.norm(v, axis=1, keepdims=True))
+            tmp = work / "vectors" / f"{model}_{k:07d}.tmp.npz"
+            np.savez(tmp, v=np.concatenate(out).astype("f2"), i=ok + k)
+            tmp.rename(work / "vectors" / f"{model}_{k:07d}.npz")
             done += len(jobs)
             if j < 3 or j % 5 == 4:
                 say(f"read {k + len(jobs):,} of {len(photos):,}; {len(jobs) - len(ok)} missing in this block; {done / (time.time() - t0):.0f} photos a second, {load[0] / 1e9:.1f} GB from the web")
 
 
-def vectors(work, model, count):
-    v, i = [], []
-    for f in sorted((work / "vectors").glob(f"{model}_*[0-9].npz")):
-        z = np.load(f)
-        v.append(z["v"]), i.append(z["i"])
-    v, i = np.concatenate(v), np.concatenate(i)
-    keep = i < count
-    return v[keep], i[keep]
+def vectors(work, model="small"):
+    v, i = zip(*((z["v"], z["i"]) for z in map(np.load, sorted((work / "vectors").glob(f"{model}_*[0-9].npz")))))
+    return np.concatenate(v), np.concatenate(i)
 
 
 # ---------------------------------------------------------------- teach
@@ -458,18 +453,33 @@ WIDTH = (float(np.log(35.0)), float(np.log(600.0)))  # a cell reaches this many 
 
 
 def show(name, r):
-    say(f"  {name:22} {r['n']:5} photos | country {r['country']:.1%} | first place: median {r['median']:5.0f} km, within 25 km {r['25']:.1%}, 200 km {r['200']:.1%}, 750 km {r['750']:.1%} | one of five within 200 km {r['five']:.1%} | surprise {r['score']:.3f}")
+    say(f"  {name:29} {r['n']:5} photos | country {r['country']:.1%} | first place: median {r['median']:5.0f} km, within 25 km {r['25']:.1%}, 200 km {r['200']:.1%}, 750 km {r['750']:.1%} | one of five within 200 km {r['five']:.1%} | surprise {r['score']:.3f}")
+
+
+def older():
+    """The 5,000 areas AutoBolt used until December 2026: for each a direction in StreetCLIP's numbers, and its place."""
+    w, p = np.load(HERE / "old_weights.npz"), np.load(HERE / "old_places.npz")
+    return w["head"] * w["step"], p["lat"], p["lon"]
+
+
+REACH = 150.0  # km around an older area that its weight counts for
 
 
 def train(x, place, xc, truth_c, mid, wide, weight, hidden, drop, decay, epochs, tag, lr=1e-3, out=512):
-    """Vector -> two layers -> weight on every cell. Taught to give the true place as much weight as possible."""
+    """Vector -> two layers -> weight on every new area, starting from what the older areas say about its surroundings.
+    The older areas stay in the answer next to the new ones; how much they are trusted is learned too, and differs from
+    photo to photo. Taught to give the true place as much weight as possible."""
     import mlx.core as mx
     import mlx.nn as nn
     import mlx.optimizers as optim
 
     mx.random.seed(SEED)
     n, dim, k = *x.shape, len(mid)
-    X, P, M, W = mx.array(x), mx.array(place), mx.array(mid), mx.array(weight)
+    head, lat, lon = older()
+    m2 = xyz(lat, lon)
+    every_mid, every_wide = np.concatenate([mid, m2]), np.concatenate([wide, np.full(len(m2), 45, "f4")])
+    X, P, M, W = mx.array(x), mx.array(place), mx.array(every_mid), mx.array(weight)
+    H, R = mx.array(head), mx.array(np.exp(-(KM**2) * (1 - m2 @ mid.T) / REACH**2).astype("f4"))
     mean, std = mx.mean(X, 0), mx.maximum(mx.std(X, 0), 1e-4)
     start = np.random.default_rng(SEED).standard_normal((k, out)).astype("f4")
 
@@ -478,17 +488,21 @@ def train(x, place, xc, truth_c, mid, wide, weight, hidden, drop, decay, epochs,
             super().__init__()
             self.a, self.b, self.d = nn.Linear(dim, hidden), nn.Linear(hidden, out), nn.Dropout(drop)
             self.head = mx.array(start / np.linalg.norm(start, axis=1, keepdims=True))
-            self.bias, self.scale, self.h = mx.zeros((k,)), mx.full((k,), 12.0), mx.log(mx.array(np.hypot(wide, 40.0).astype("f4")))
+            self.bias, self.scale, self.h = mx.zeros((k,)), mx.full((k,), 6.0), mx.log(mx.array(np.hypot(every_wide, 40.0).astype("f4")))
+            self.g, self.t, self.c, self.u = mx.array(0.7), mx.array(1.0), mx.array(0.0), mx.zeros((out,))
 
-        def __call__(self, v):
+        def __call__(self, v, raw):
             y = self.b(self.d(nn.gelu(self.a(self.d((v - mean) / std)))))
             y = y / mx.maximum(mx.linalg.norm(y, axis=-1, keepdims=True), 1e-6)
-            return (y @ self.head.T) * self.scale + self.bias
+            old = 100 * (raw @ H.T)
+            new = (y @ self.head.T) * self.scale + self.bias + self.g * mx.log(mx.softmax(old, axis=-1) @ R + 1e-4)
+            trust = 6 * (y @ self.u) + self.c
+            return mx.concatenate([nn.log_softmax(new, axis=-1), nn.log_softmax(self.t * old, axis=-1) + trust[:, None]], axis=1)
 
-    def loss(net, v, q, w):
+    def loss(net, v, raw, q, w):
         near = KM**2 * (1 - mx.clip(q @ M.T, -1, 1))  # half the squared distance, close enough where it matters
         h = mx.clip(net.h, *WIDTH)
-        s = mx.logsumexp(nn.log_softmax(net(v), axis=-1) - near / mx.exp(2 * h) - 2 * h - float(np.log(2 * np.pi)), axis=-1)
+        s = mx.logsumexp(nn.log_softmax(net(v, raw), axis=-1) - near / mx.exp(2 * h) - 2 * h - float(np.log(2 * np.pi)), axis=-1)
         s = mx.logaddexp(s + float(np.log(0.98)), mx.array(float(np.log(0.02 / 1.47e8))))
         return -(w * s).sum() / w.sum()
 
@@ -503,131 +517,93 @@ def train(x, place, xc, truth_c, mid, wide, weight, hidden, drop, decay, epochs,
     for t in range(1, steps + 1):
         i = mx.array(rng.integers(0, n, batch))
         net.train()
-        cost, g = step(net, X[i] + mx.random.normal((batch, dim)) * std * 0.15, P[i], W[i])
+        cost, g = step(net, X[i] + mx.random.normal((batch, dim)) * std * 0.15, X[i], P[i], W[i])
         opt.update(net, g)
         mx.eval(net.parameters(), opt.state, cost)
         if t % every == 0 or t == steps:
             net.eval()
-            c = float(loss(net, Xc, Pc, ones))
+            c = float(loss(net, Xc, Xc, Pc, ones))
             if c < best[0]:
-                best = (c, {q: np.array(z) for q, z in dict(w1=net.a.weight, b1=net.a.bias, w2=net.b.weight, b2=net.b.bias, head=net.head, bias=net.bias, scale=net.scale, h=net.h).items()}, t)
+                best = (c, {q: np.array(z) for q, z in dict(w1=net.a.weight, b1=net.a.bias, w2=net.b.weight, b2=net.b.bias, head=net.head, bias=net.bias, scale=net.scale, h=net.h, g=net.g, t=net.t, c=net.c, u=6 * net.u).items()}, t)
     say(f"  {tag}: check photos {best[0]:.3f} after {best[2]} of {steps} steps")
-    return best[0], {**best[1], "mean": np.array(mean), "std": np.array(std)}
+    return best[0], {**best[1], "mid": every_mid, "h": np.exp(np.clip(best[1]["h"], *WIDTH)), "mean": np.array(mean), "std": np.array(std)}
+
+
+def log_shares(x):
+    x = x - x.max(1, keepdims=True)
+    return x - np.log(np.exp(x).sum(1, keepdims=True))
 
 
 def weights(p, v):
     """The same sums as in src/engine/locate.ts, before they are turned into shares."""
-    y = ((v.astype("f4") - p["mean"]) / p["std"]) @ p["w1"].T + p["b1"]
+    v = v.astype("f4")
+    k, head = len(p["head"]), older()[0]
+    old = 100 * v @ head.T
+    y = ((v - p["mean"]) / p["std"]) @ p["w1"].T + p["b1"]
     t = 1 / (1 + 0.3275911 * np.abs(y / 2**0.5))
     e = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * np.exp(-(y**2) / 2)
     y = 0.5 * y * (1 + np.where(y < 0, -e, e))
     y = y @ p["w2"].T + p["b2"]
     y /= np.linalg.norm(y, axis=1, keepdims=True)
-    return (y @ p["head"].T) * p["scale"] + p["bias"]
+    around = np.exp(log_shares(old)) @ np.exp(-(KM**2) * (1 - p["mid"][k:] @ p["mid"][:k].T) / REACH**2)
+    new = (y @ p["head"].T) * p["scale"] + p["bias"] + p["g"] * np.log(around + 1e-4)
+    return np.concatenate([log_shares(new), log_shares(p["t"] * old) + (y @ p["u"] + p["c"])[:, None]], 1)
 
 
-def today(v, truth, cc, kind):
-    """The areas AutoBolt used until December 2026, on the same photos."""
-    m = HERE.parent.parent / "public/models"
-    if not (m / "geocells_head.f16.bin").exists():
-        return {}
-    head = np.fromfile(m / "geocells_head.f16.bin", "f2").astype("f4").reshape(5000, -1)
-    ll = np.fromfile(m / "geocells_coords.f32.bin", "f4").reshape(-1, 2)
-    codes, mid, r = Countries()(ll[:, 0], ll[:, 1]), xyz(ll[:, 0], ll[:, 1]), {}
-    say(" the areas used until now:")
-    for k in sorted(set(kind)):
-        s = kind == k
-        r[k] = report(100 * v[s].astype("f4") @ head.T, mid, np.full(5000, 70.0), truth[s], cc[s], codes)
-        show(k, r[k])
-    return r
-
-
-def teach(work, photos, models, tries, out):
-    out = work / "results" / out
-    out.mkdir(exist_ok=True, parents=True)
+def teach(work, photos, tries):
+    out = work / "results"
+    out.mkdir(exist_ok=True)
     pos = xyz(np.array([p["lat"] for p in photos]), np.array([p["lon"] for p in photos]))
     use, kind, cc = (np.array([p[k] for p in photos]) for k in ("use", "kind", "cc"))
-    summary = {}
-    for m in models:
-        v, i = vectors(work, m, len(photos))
-        learn, check, test = (np.flatnonzero(use[i] == u) for u in ("teach", "check", "test"))
-        tk, truth, tc = kind[i[test]], pos[i[test]], cc[i[test]]
-        summary[m] = {"teaching": len(learn), "check photos": len(check)}
-        say(m, f"{len(learn):,} photos to teach, {len(check):,} to check, {len(test):,} to test; {v.shape[1]} numbers each")
-        if m == "clip":
-            summary["until now"] = today(v[test], truth, tc, tk)
-        x, place, seen = v[learn].astype("f4"), pos[i[learn]], collections.Counter(cc[i[learn]])
-        w = np.array([seen[c] ** -0.25 for c in cc[i[learn]]], "f4")
-        best = None
-        for hidden, drop, decay, epochs, most in tries:
-            mid, wide, lab = cells(place, most, 45)
-            tag = f"{len(mid)} cells of up to {most} photos, {hidden} wide, drop {drop}, decay {decay}"
-            c, p = train(x, place, v[check].astype("f4"), pos[i[check]], mid, wide, w / w.mean(), hidden, drop, decay, epochs, tag)
-            if best is None or c < best[0]:
-                best = (c, p, mid, lab, tag)
-        c, p, mid, lab, tag = best
-        votes = [collections.Counter() for _ in range(len(mid))]
-        for a, k in zip(lab, cc[i[learn]]):
-            votes[a][str(k)] += 1
-        cell_cc = np.array([q.most_common(1)[0][0] for q in votes])
-        p["h"] = np.exp(np.clip(p["h"], *WIDTH))
-        logit = weights(p, v[test])
-        say(" best:", tag)
-        summary[m] |= {"best": tag, "check": c}
+    v, i = vectors(work)
+    learn, check, test = (np.flatnonzero(use[i] == u) for u in ("teach", "check", "test"))
+    say(f"{len(learn):,} photos to teach, {len(check):,} to check, {len(test):,} to test")
+    head, lat, lon = older()
+    old_mid, old_cc = xyz(lat, lon), Countries()(lat, lon)
+    x, place, seen = v[learn].astype("f4"), pos[i[learn]], collections.Counter(cc[i[learn]])
+    w = np.array([seen[c] ** -0.25 for c in cc[i[learn]]], "f4")
+    best = None
+    for hidden, drop, decay, epochs, most in tries:
+        mid, wide, lab = cells(place, most, 45)
+        tag = f"{len(mid)} new areas of up to {most} photos, {hidden} wide, drop {drop}, decay {decay}"
+        c, p = train(x, place, v[check].astype("f4"), pos[i[check]], mid, wide, w / w.mean(), hidden, drop, decay, epochs, tag)
+        if best is None or c < best[0]:
+            best = (c, p, lab, tag)
+    c, p, lab, tag = best
+    votes = [collections.Counter() for _ in range(len(p["head"]))]
+    for a, k in zip(lab, cc[i[learn]]):
+        votes[a][str(k)] += 1
+    new_cc = np.array([q.most_common(1)[0][0] for q in votes])
+    say("best:", tag)
+    summary = {"teaching": len(learn), "best": tag, "check": c}
+    for model in MODELS:
+        if model != "small":
+            v, i = vectors(work, model)
+            test = np.flatnonzero(use[i] == "test")
+        logit, tk = weights(p, v[test]), kind[i[test]]
         for k in sorted(set(tk)):
             s = tk == k
-            summary[m][k] = report(logit[s], mid, p["h"], truth[s], tc[s], cell_cc)
-            show(k, summary[m][k])
-        np.savez_compressed(out / f"{m}.npz", mid=mid, votes=json.dumps([dict(q) for q in votes]), **{k: q.astype("f2" if q.ndim == 2 else "f4") for k, q in p.items()})
-        if out.name == "final":
-            np.savez_compressed(out / f"{m}_test.npz", v=v[test].astype("f2"), i=i[test])
+            r = pos[i[test]][s], cc[i[test]][s]
+            new, old = (logit[s], p["mid"], p["h"], *r, np.concatenate([new_cc, old_cc])), (100 * v[test][s].astype("f4") @ head.T, old_mid, np.full(len(head), 70.0), *r, old_cc)
+            for q, a in (("old", old), ("new", new)):
+                summary[f"{k}, {q}, {model}"] = report(*a)
+                show(f"{k}, {q}, {model}", summary[f"{k}, {q}, {model}"])
+        np.savez_compressed(out / f"test_{model}.npz", v=v[test].astype("f2"), i=i[test])
+    np.savez_compressed(out / "areas.npz", votes=json.dumps([dict(q) for q in votes]), old_cc=old_cc, **{k: np.asarray(q, "f2" if np.ndim(q) == 2 and k != "mid" else "f4") for k, q in p.items()})
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     return summary
-
-
-def pack(work, photos, m, piece=80_000):
-    """The vectors as whole bytes, to try other settings elsewhere without reading the photos again."""
-    v, i = vectors(work, m, len(photos))
-    step = np.abs(v).max(0).astype("f4") / 127
-    for k in range(0, len(v), piece):
-        np.savez(work / "results" / f"vectors_{m}_{k // piece}.npz", v=np.round(v[k : k + piece] / step).astype("i1"), i=i[k : k + piece], step=step)
-    keep = [[p["lat"], p["lon"], p["cc"], p["kind"], p["use"], *([p["id"]] if p["use"] == "test" else [])] for p in photos]
-    (work / "results" / "photos.json").write_text(json.dumps(keep, separators=(",", ":")))
 
 
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("--work", type=Path, required=True, help="folder for everything this script writes")
-    a.add_argument("--first", type=int, default=24_000, help="teaching photos for the comparison of the models")
     a.add_argument("--limit", type=int, default=180_000, help="photos in all")
-    a.add_argument("--minutes", type=float, default=90, help="longest time for reading after the comparison")
-    a.add_argument("--models", default=",".join(MODELS))
-    a.add_argument("--quick", action="store_true", help="a few hundred photos, only to see that everything works")
+    a.add_argument("--minutes", type=float, default=0, help="longest time for reading; 0 reads all")
     o = a.parse_args()
-    work, models = o.work.expanduser(), o.models.split(",")
+    work = o.work.expanduser()
     work.mkdir(parents=True, exist_ok=True)
     photos = choose(work, o.limit)
-    if o.quick:
-        n, few = collections.Counter(), []
-        for q in photos:
-            n[q["use"], q["kind"]] += 1
-            if n[q["use"], q["kind"]] <= (70 if q["use"] == "teach" else 10):
-                few.append(q)
-        read(work, few, models, chunk=64, batch=16)
-        teach(work, few, models, [(32, 0.3, 0.02, 4, 25)], "first")
-        pack(work, few, models[0])
-        sys.exit()
-    # 1. every model on the same test photos and the same first part of the teaching photos
-    first = sum(q["use"] != "teach" for q in photos) + o.first
-    first = min(len(photos), -(-first // CHUNK) * CHUNK)
-    read(work, photos[:first], models)
-    seen = teach(work, photos[:first], models, [(1024, 0.3, 0.05, 30, 15), (1024, 0.5, 0.1, 30, 30)], "first")
-    # 2. the best small one goes on; a sharper picture takes longer to read, so it has to be clearly better
-    least = min(seen[q]["check"] for q in models if q in SMALL)
-    m = next(q for q in SMALL if q in models and seen[q]["check"] <= least + 0.05)
-    say("going on with", m)
-    read(work, photos, [m], o.minutes)
-    tries = [(h, d, w, 20, c) for c in (25, 60) for h, d, w in ((1024, 0.2, 0.02), (1024, 0.4, 0.1), (2048, 0.3, 0.05), (2048, 0.5, 0.1))]
-    teach(work, photos, [m], tries, "final")
-    pack(work, photos, m)
+    read(work, photos, o.minutes)
+    read(work, photos[: [p["use"] for p in photos].index("teach")], model="large")
+    teach(work, photos, [(1024, 0.3, 0.05, 20, 15), (1024, 0.3, 0.05, 20, 30), (1024, 0.5, 0.1, 30, 15), (2048, 0.5, 0.1, 30, 30)])
     say("done:", work / "results")

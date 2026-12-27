@@ -7,7 +7,7 @@ import { Engine, type Weights } from './engine/client';
 import { readExif } from './engine/exif';
 import type { Town } from './engine/locate';
 import { mirror, partsOf } from './engine/preprocess';
-import type { ActiveBackend, AppliedClue, ExifMetadata, Framing, Leads, LoadProgress, RoiRect } from './engine/types';
+import type { ActiveBackend, AppliedClue, ExifMetadata, Framing, Leads, LoadProgress, ModelSize, RoiRect } from './engine/types';
 import { readWorld, type World } from './map/draw';
 import type { RecordInput } from './utils/record';
 
@@ -23,6 +23,15 @@ const MIDDLE: RoiRect = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const mb = (bytes: number) => `${Math.round(bytes / 1e6)}`;
 
+const SIZE_KEY = 'autobolt.model';
+function savedSize(): ModelSize {
+  try {
+    return localStorage.getItem(SIZE_KEY) === 'large' ? 'large' : 'small';
+  } catch {
+    return 'small'; // storage is off, for example in a private window
+  }
+}
+
 const NO_MAP = 'The map could not be loaded. Reload the page.';
 
 export function App() {
@@ -31,6 +40,7 @@ export function App() {
   const [progress, setProgress] = useState<LoadProgress | null>(null);
   const [model, setModel] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [backend, setBackend] = useState<ActiveBackend>('unknown');
+  const [size, setSize] = useState(savedSize);
   const [names, setNames] = useState<Record<string, string>>({});
   const [world, setWorld] = useState<World | null>(null);
   const [towns, setTowns] = useState<Town[]>([]);
@@ -38,7 +48,7 @@ export function App() {
 
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [isMirrored, setMirrored] = useState(false);
-  const [framing, setFraming] = useState<Framing>('whole');
+  const [framing, setFraming] = useState<Framing>('middle');
   const [box, setBox] = useState<RoiRect>(MIDDLE);
   const [only, setOnly] = useState<string | null>(null);
   const [clues, setClues] = useState<AppliedClue[]>([]);
@@ -55,16 +65,23 @@ export function App() {
     return () => e.dispose();
   }, []);
 
-  const loadModel = useCallback(async () => {
+  const loadModel = useCallback(async (wanted: ModelSize) => {
     setModel('loading');
+    setSize(wanted);
     setError((e) => (e === NO_MAP ? e : null));
     try {
-      const r = await engine.current!.load();
+      const r = await engine.current!.load(wanted);
       setBackend(r.backend);
       setNames(r.names);
       setModel('ready');
+      try {
+        localStorage.setItem(SIZE_KEY, wanted);
+      } catch {
+        // the choice then lasts until the page is closed
+      }
     } catch (e) {
       setModel('error');
+      setSize('small'); // the one that "Try again" loads
       setError(message(e));
     }
   }, []);
@@ -128,7 +145,7 @@ export function App() {
         return { url: URL.createObjectURL(file), name, bitmap: bmp, mirrored: null, exif };
       });
       setMirrored(false);
-      setFraming('whole');
+      setFraming('middle');
       setBox(MIDDLE);
       setOnly(null);
       setClues([]);
@@ -136,9 +153,9 @@ export function App() {
       setLeads(null);
       setError(null);
       setScreen('result');
-      if (model === 'idle' || model === 'error') void loadModel();
+      if (model === 'idle' || model === 'error') void loadModel(size);
     },
-    [model, loadModel],
+    [model, loadModel, size],
   );
 
   useEffect(() => {
@@ -163,7 +180,7 @@ export function App() {
   if (photo) {
     const { width: w, height: h } = photo.bitmap;
     if (Math.min(w, h) < 256) notes.push(`The photo is small (${w} × ${h} pixels), so the model sees little detail.`);
-    if (Math.max(w, h) / Math.min(w, h) > 2.2 && framing === 'whole') notes.push('The photo is very wide or tall. "Three parts" may suit it better than the whole photo.');
+    if (Math.max(w, h) / Math.min(w, h) > 1.7 && framing === 'middle') notes.push('This photo is long, and the model only sees the square in its middle. If something telling lies outside it, try "Look at one part of the photo".');
   }
 
   const download = progress?.stage === 'model' && !progress.cached && progress.totalBytes > 0 ? progress : null;
@@ -234,7 +251,7 @@ export function App() {
             {error && (
               <p className="note err" role="alert">
                 {model === 'error' ? `The model could not be loaded. ${error}. ` : error}
-                {model === 'error' && <button type="button" className="btn sm" onClick={() => void loadModel()}>Try again</button>}
+                {model === 'error' && <button type="button" className="btn sm" onClick={() => void loadModel(size)}>Try again</button>}
               </p>
             )}
             {record && world && <Results record={record} world={world} towns={towns} photo={bitmap!} stale={reading} />}
@@ -247,6 +264,9 @@ export function App() {
               engine={engine.current!}
               progress={progress}
               backend={backend}
+              size={size}
+              onSize={(s) => void loadModel(s)}
+              busy={model === 'loading' || reading}
               names={names}
               framing={framing}
               onFraming={setFraming}

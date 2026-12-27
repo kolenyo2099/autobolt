@@ -2,8 +2,10 @@ import type { MapArea } from '../components/AreaMap';
 import type { CountryShare, NamedPlace } from './locate';
 
 export type ActiveBackend = 'webgpu' | 'wasm' | 'unknown';
+/** The same model, compressed more or less. */
+export type ModelSize = 'small' | 'large';
 /** Which part of the photo the model looks at. */
-export type Framing = 'whole' | 'wide' | 'box';
+export type Framing = 'middle' | 'wide' | 'box';
 
 export interface RoiRect {
   x: number; // 0 to 1
@@ -13,6 +15,8 @@ export interface RoiRect {
 }
 
 export interface Leads {
+  /** The one that read the photo. */
+  model: ModelSize;
   /** Weight per km² on the quarter-degree grid of area.ts. */
   density: Float32Array;
   areas: MapArea[];

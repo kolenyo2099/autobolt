@@ -1,6 +1,6 @@
 // The parts that turn the model's vector into areas, places, countries and clues. Run with: pnpm test
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { decodeLand, density, distanceKm, GRID_H, GRID_W, massBefore, rankSquares, searchArea, squareAt, squareKm2, topPlaces } from '../src/engine/area.ts';
 import { cellWeights, countryShares, halfToFloat, namePlace, readAreas, reweight, unit } from '../src/engine/locate.ts';
@@ -61,7 +61,7 @@ test('places: nearby cells count together and each cell only once', () => {
 });
 
 const small = {
-  dim: 2, hidden: 2, out: 2, cells: cells([[50, 30], [36, 37], [36.5, 36.5]]), spreadKm: 60, levels: [],
+  dim: 2, hidden: 2, out: 2, cells: cells([[50, 30], [36, 37], [36.5, 36.5]]), spreadKm: 60, levels: {},
   countries: [[['UA', 1]], [['SY', 1]], [['SY', 0.4], ['TR', 0.6]]], regions: ['Kyiv', 'Aleppo', 'Hatay'], names: { UA: 'Ukraine', SY: 'Syria', TR: 'Turkey' },
 };
 
@@ -97,7 +97,7 @@ test('clues match whole country names, never parts of them', () => {
 
 test('clue look-up on the real tables', () => {
   const tables = JSON.parse(readFileSync(file('data/clues_tables.json')));
-  const names = existsSync(file('models/areas.bin')) ? readAreas(bytes('models/areas.bin')).names : { UA: 'Ukraine', JP: 'Japan', GB: 'United Kingdom', TR: 'Turkey', DE: 'Germany' };
+  const { names } = readAreas(bytes('models/areas.bin'), bytes('models/places.bin'));
   assert.deepEqual(findClues('+380 44 123 45 67', tables, names)[0].codes, ['UA']);
   assert.deepEqual(findClues('+81', tables, names)[0].codes, ['JP']);
   const left = findClues('left', tables, names)[0].codes;
@@ -106,13 +106,24 @@ test('clue look-up on the real tables', () => {
   assert.deepEqual(findClues('nothing like this', tables, names), []);
 });
 
-test('the shipped areas file is complete', { skip: !existsSync(file('models/areas.bin')) }, () => {
-  const a = readAreas(bytes('models/areas.bin'));
+test('the shipped areas file is complete', () => {
+  const a = readAreas(bytes('models/areas.bin'), bytes('models/places.bin'));
   assert.equal(a.countries.length, a.cells.n);
-  assert.equal(a.head.length, a.cells.n * a.out);
-  assert.deepEqual(a.levels.map((l) => l.of10), [5, 8, 9]);
-  assert.ok(a.levels[0].mass < a.levels[1].mass && a.levels[1].mass < a.levels[2].mass && a.levels[2].mass < 1);
+  assert.equal(a.head.length, (a.cells.n - a.old.n) * a.out);
+  assert.equal(a.oldHead.length, a.old.n * a.dim);
+  for (const l of [a.levels.small, a.levels.large]) {
+    assert.deepEqual(l.map((x) => x.of10), [5, 8, 9]);
+    assert.ok(l[0].mass < l[1].mass && l[1].mass < l[2].mass && l[2].mass < 1);
+  }
   for (const list of a.countries) for (const [code] of list) assert.ok(a.names[code], `no name for ${code}`);
-  const p = cellWeights(Float32Array.from({ length: a.dim }, (_, i) => Math.sin(i)), a);
-  close(p.reduce((s, v) => s + v, 0), 1, 1e-3, 'weights');
+});
+
+test('the page weighs the areas as the training did', () => {
+  const a = readAreas(bytes('models/areas.bin'), bytes('models/places.bin'));
+  for (const { vector, cells: top, shares } of JSON.parse(readFileSync(new URL('weights.json', import.meta.url)))) {
+    const raw = Buffer.from(vector, 'base64');
+    const p = cellWeights(halfToFloat(new Uint16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length))), a);
+    close(p.reduce((s, v) => s + v, 0), 1, 1e-3, 'all weights');
+    top.forEach((c, i) => close(p[c], shares[i], 0.002, `area ${c}`));
+  }
 });

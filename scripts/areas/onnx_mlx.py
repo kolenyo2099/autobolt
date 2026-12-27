@@ -9,8 +9,11 @@ import onnx
 from onnx import numpy_helper
 
 
-def _dense(q, scales, zero, rows, cols, block):
-    """4-bit blocks back to the numbers they stand for."""
+def _dense(q, scales, zero, rows, cols, block, bits=4):
+    """4-bit or 8-bit blocks back to the numbers they stand for."""
+    if bits == 8:
+        assert zero is None
+        return ((q.reshape(rows, -1, block).astype("f4") - 128) * scales.reshape(rows, -1, 1)).reshape(rows, -1)[:, :cols]
     q = q.reshape(rows, -1, block // 2)
     n = np.empty((*q.shape[:2], block), "f4")
     n[..., 0::2], n[..., 1::2] = q & 15, q >> 4
@@ -38,7 +41,7 @@ class Model:
                 continue
             if n.op_type == "MatMulNBits":
                 i = list(n.input)
-                w = _dense(const.pop(i[1]), const.pop(i[2]), const.pop(i[3]) if len(i) > 3 and i[3] else None, a["N"], a["K"], a["block_size"])
+                w = _dense(const.pop(i[1]), const.pop(i[2]), const.pop(i[3]) if len(i) > 3 and i[3] else None, a["N"], a["K"], a["block_size"], a["bits"])
                 self.heavy[n.output[0]] = mx.array(w.T).astype(FINE)
                 self.nodes.append(("Dense", [i[0], n.output[0]], list(n.output), a))
                 continue

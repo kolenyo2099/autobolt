@@ -1,8 +1,9 @@
 // Chooses how wide the areas have to be, on one half of the test photos, and checks them on the other half.
 //   node scripts/areas/calibrate.mjs <folder> [--write]
-// The folder is the one pack.py wrote: areas.raw.bin (its levels are still empty) and, per set of test photos,
-// <set>.json ([{lat, lon, cc, group}]) and <set>.f32 (one vector per photo). Uses the page's own code.
-// With --write: public/models/areas.bin and src/engine/tested.json.
+// The folder is the one pack.py wrote: areas.raw.bin (its levels are still empty), places.bin and, for both sizes of the model and
+// each set of test photos, <size>/<set>.json ([{lat, lon, cc, group}]) and <set>.f32 (one vector per photo). Uses the
+// page's own code.
+// With --write: public/models/areas.bin and places.bin, and src/engine/tested.json.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
@@ -13,16 +14,19 @@ const dir = isMainThread ? process.argv[2] : workerData.dir;
 const root = new URL('../../', import.meta.url);
 const read = (p) => { const b = readFileSync(p); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); };
 const raw = read(`${dir}/areas.raw.bin`);
-const setNames = readdirSync(dir).filter((f) => f.endsWith('.f32')).map((f) => f.replace('.f32', '')).sort();
+const places = read(`${dir}/places.bin`);
+const SIZES = ['small', 'large'];
+const setNames = readdirSync(`${dir}/small`).filter((f) => f.endsWith('.f32')).map((f) => f.replace('.f32', '')).sort();
+const NAMES = { indoor: 'Indoor photos', ordinary: 'Travel and everyday photos', 'ordinary-crisis': 'The same, countries in crisis', street: 'Photos taken along roads', 'street-crisis': 'The same, countries in crisis' };
 const STEPS = 2000; // the size of the area is kept for this many shares of the weight
 
 if (!isMainThread) {
-  const areas = readAreas(raw);
+  const areas = readAreas(raw, places);
   const land = decodeLand(new Uint8Array(read(new URL('public/data/land.bin', root))));
   let at = -1;
-  for (const set of setNames) {
-    const list = JSON.parse(readFileSync(`${dir}/${set}.json`, 'utf8'));
-    const all = new Float32Array(read(`${dir}/${set}.f32`));
+  for (const [model, set] of SIZES.flatMap((m) => setNames.map((s) => [m, s]))) {
+    const list = JSON.parse(readFileSync(`${dir}/${model}/${set}.json`, 'utf8'));
+    const all = new Float32Array(read(`${dir}/${model}/${set}.f32`));
     for (let i = 0; i < Math.min(list.length, all.length / areas.dim); i++) {
       if (++at % workerData.of !== workerData.part) continue;
       const r = list[i];
@@ -36,7 +40,7 @@ if (!isMainThread) {
         while (k <= STEPS && ranked.cumulative[s] >= k / STEPS) size[k++] = sum;
       }
       const km = topPlaces(p, areas.cells).map((q) => distanceKm(r.lat, r.lon, q.lat, q.lng));
-      parentPort.postMessage({ at, set, group: r.group, half: i % 2, score: massBefore(d, ranked, land, r.lat, r.lon), first: km[0], best: Math.min(...km), country: countryShares(p, areas)[0].code === r.cc, size });
+      parentPort.postMessage({ at, model, set, group: r.group, half: i % 2, score: massBefore(d, ranked, land, r.lat, r.lon), first: km[0], best: Math.min(...km), country: countryShares(p, areas)[0].code === r.cc, size });
     }
   }
 } else {
@@ -53,23 +57,28 @@ if (!isMainThread) {
   const share = (xs, f) => Math.round((100 * xs.filter(f).length) / xs.length);
 
   // Split conformal prediction: the share of the weight that had to be shaded to reach the true place, on one half of
-  // the photos. Every set counts the same, so that the larger one does not decide alone. Indoor photos are only
-  // reported: the areas are meant for outdoor photos.
+  // the photos. The set that needs the most decides, so that "8 of 10" holds in countries in crisis too. Indoor photos
+  // are only reported: the areas are meant for outdoor photos.
   const outdoor = setNames.filter((s) => s !== 'indoor');
-  const half = (s, h) => photos.filter((p) => p.set === s && p.half === h);
-  const least = Math.min(...outdoor.map((s) => half(s, 0).length));
-  const learn = outdoor.flatMap((s) => half(s, 0).slice(0, least));
-  const levels = [5, 8, 9].map((of10) => ({ of10, mass: Number(Math.min(0.9999, quantile(learn.map((p) => p.score), of10 / 10)).toFixed(4)) }));
+  const levels = {};
+  const tested = {};
+  for (const model of SIZES) {
+    const half = (s, h) => photos.filter((p) => p.model === model && p.set === s && p.half === h);
+    const learn = outdoor.flatMap((s) => half(s, 0));
+    const need = (of10) => Math.max(...outdoor.map((s) => quantile(half(s, 0).map((p) => p.score), of10 / 10)));
+    levels[model] = [5, 8, 9].map((of10) => ({ of10, mass: Number(Math.min(0.9999, need(of10)).toFixed(4)) }));
 
-  const check = outdoor.flatMap((s) => half(s, 1));
-  const row = (name, ps) => ({
-    name, photos: ps.length, country: share(ps, (p) => p.country), median: Math.round(median(ps.map((p) => p.first))),
-    within200: share(ps, (p) => p.first <= 200), five: share(ps, (p) => p.best <= 200), held: levels.map((l) => share(ps, (p) => p.score <= l.mass)),
-    km2: levels.map((l) => Number(median(ps.map((p) => p.size[Math.min(STEPS, Math.ceil(l.mass * STEPS))])).toPrecision(2))),
-  });
-  const table = [row('All', check), ...setNames.map((s) => row(s, half(s, 1))), ...[...new Set(check.map((p) => p.group))].sort().map((g) => row(g, check.filter((p) => p.group === g)))];
-  console.log('shaded share of the weight:', levels.map((l) => `${l.of10} of 10: ${l.mass}`).join(', '));
-  console.table(table.map(({ held, km2, ...r }) => ({ ...r, 'in 5/8/9': held.join(' / '), 'million km²': km2.map((v) => (v / 1e6).toFixed(2)).join(' / ') })));
+    const check = outdoor.flatMap((s) => half(s, 1));
+    const row = (name, ps) => ({
+      name, photos: ps.length, country: share(ps, (p) => p.country), median: Math.round(median(ps.map((p) => p.first))),
+      within200: share(ps, (p) => p.first <= 200), five: share(ps, (p) => p.best <= 200), held: levels[model].map((l) => share(ps, (p) => p.score <= l.mass)),
+      km2: levels[model].map((l) => Number(median(ps.map((p) => p.size[Math.min(STEPS, Math.ceil(l.mass * STEPS))])).toPrecision(2))),
+    });
+    const table = [row('All', check), ...setNames.map((s) => row(NAMES[s], half(s, 1))), ...[...new Set(check.filter((p) => p.group !== 'In crisis').map((p) => p.group))].sort().map((g) => row(g, check.filter((p) => p.group === g)))];
+    console.log(model, 'model, shaded share of the weight:', levels[model].map((l) => `${l.of10} of 10: ${l.mass}`).join(', '));
+    console.table(table.map(({ held, km2, ...r }) => ({ ...r, 'in 5/8/9': held.join(' / '), 'million km²': km2.map((v) => (v / 1e6).toFixed(2)).join(' / ') })));
+    tested[model] = { calibrated: learn.length, ...table[0], groups: table.slice(1) };
+  }
 
   if (process.argv.includes('--write')) {
     const len = new DataView(raw).getUint32(0, true);
@@ -77,14 +86,15 @@ if (!isMainThread) {
     const text = new TextEncoder().encode(JSON.stringify(header));
     // for the page's "Where it is weak"
     const rare = Object.entries(header.known ?? {}).filter(([, n]) => n > 0 && n < 100).map(([c]) => header.names[c]).sort();
-    const few = rare.length ? `It learned from fewer than 100 photos in ${rare.length} countries and territories: ${rare.join(', ')}.` : '';
+    const few = rare.length ? `Fewer than 100 of the photos it learned from were taken in each of these ${rare.length} countries and territories, so expect less there: ${rare.join(', ')}.` : '';
     const body = new Uint8Array(raw, Math.ceil((4 + len) / 4) * 4);
     const out = new Uint8Array(Math.ceil((4 + text.length) / 4) * 4 + body.length);
     new DataView(out.buffer).setUint32(0, text.length, true);
     out.set(text, 4);
     out.set(body, out.length - body.length);
     writeFileSync(new URL('public/models/areas.bin', root), out);
-    writeFileSync(new URL('src/engine/tested.json', root), JSON.stringify({ made: new Date().toISOString().slice(0, 10), calibrated: learn.length, few, ...table[0], groups: table.slice(1) }, null, 1) + '\n');
+    writeFileSync(new URL('public/models/places.bin', root), new Uint8Array(places));
+    writeFileSync(new URL('src/engine/tested.json', root), JSON.stringify({ made: new Date().toISOString().slice(0, 10), few, ...tested }, null, 1) + '\n');
     console.log(`written: areas.bin ${(out.length / 1e6).toFixed(1)} MB`);
   }
 }

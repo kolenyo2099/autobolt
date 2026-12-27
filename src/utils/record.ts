@@ -26,15 +26,18 @@ export function km2(v: number): string {
 }
 /** One decimal is about 11 km, already finer than the model can be trusted. */
 export const spot = (lat: number, lng: number) => `${lat.toFixed(1)}, ${lng.toFixed(1)}`;
-export const FRAMING: Record<Framing, string> = { whole: 'the whole photo', wide: 'three squares across the photo', box: 'a box drawn on the photo' };
-export const TESTED_LINE = `Tested on ${TESTED.photos.toLocaleString('en')} photos with known places. The first country was right for ${TESTED.country}%, and the true place was within 200 km of one of the five places for ${TESTED.five}%.`;
+export const FRAMING: Record<Framing, string> = { middle: 'the square in the middle of the photo', wide: 'three squares across the photo', box: 'a box drawn on the photo' };
+const testedLine = ({ leads }: RecordInput) => {
+  const t = TESTED[leads.model];
+  return `Tested on ${t.photos.toLocaleString('en')} photos with known places. The first country was right for ${t.country}%, and the true place was within 200 km of one of the five places for ${t.five}%.`;
+};
 
 const settings = (r: RecordInput): Array<[string, string]> => [
   ['Photo', `${r.name}, ${r.size.w} × ${r.size.h} pixels${r.mirrored ? ', mirrored' : ''}`],
   ['Looked at', FRAMING[r.framing]],
   ...(r.onlyName ? [['Limited to', r.onlyName] as [string, string]] : []),
   ...r.clues.filter((c) => c.active).map((c) => ['Clue used', c.title] as [string, string]),
-  ['Model', MODEL.name],
+  ['Model', `${MODEL.name}, ${MODEL[r.leads.model].mb} MB`],
   ['Made', `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`],
 ];
 const placeName = (p: Leads['places'][number]) => [p.region, p.country].filter(Boolean).join(', ') + (p.near ? `, near ${p.near}` : '');
@@ -58,7 +61,7 @@ export function asText(r: RecordInput): string {
     ...countries.slice(0, 8).filter((c) => c.share >= 0.005).map((c) => `- ${c.name}: ${pct(c.share)}`),
     '',
     ...(gpsLine(r) ? [gpsLine(r)!, ''] : []),
-    `${TESTED_LINE} This is where to look, not where the photo was taken.`,
+    `${testedLine(r)} This is where to look, not where the photo was taken.`,
   ].join('\n');
 }
 
@@ -82,7 +85,7 @@ export function saveNumbers(r: RecordInput): void {
     places: r.leads.places.map((p) => ({ lat: round(p.lat, 1), lng: round(p.lng, 1), region: p.region, country: p.country, near: p.near, share: round(p.share, 4) })),
     countries: r.leads.countries.filter((c) => c.share >= 0.001).map((c) => ({ code: c.code, name: c.name, share: round(c.share, 4) })),
     gps_in_file: r.gps ?? undefined,
-    tested: TESTED,
+    tested: TESTED[r.leads.model],
   };
   save(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `autobolt-${stem(r.name)}.json`);
 }
@@ -162,7 +165,7 @@ export async function saveSheet(r: RecordInput, photo: ImageBitmap, world: World
   });
   y += 34 * 7 + 12;
   if (gpsLine(r)) text(gpsLine(r)!, pad, (y += 4), 15), (y += 26);
-  text(TESTED_LINE, pad, y, 15, 400, v('--ink-2'), W - 2 * pad);
+  text(testedLine(r), pad, y, 15, 400, v('--ink-2'), W - 2 * pad);
   text('This is where to look, not where the photo was taken.', pad, y + 24, 15, 400, v('--ink-2'));
   const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
   if (blob) save(blob, `autobolt-${stem(r.name)}.png`);

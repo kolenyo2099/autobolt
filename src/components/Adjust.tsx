@@ -2,9 +2,9 @@ import { useMemo, useState } from 'react';
 import type { Photo } from '../App';
 import { distanceKm } from '../engine/area';
 import type { Engine } from '../engine/client';
-import { LABEL_MODEL } from '../engine/models';
-import { edgesOf, wordPart } from '../engine/preprocess';
-import type { ActiveBackend, AppliedClue, Framing, LabelResult, LoadProgress, RoiRect } from '../engine/types';
+import { MODEL, TESTED, WORD_MODEL } from '../engine/models';
+import { edgesOf } from '../engine/preprocess';
+import type { ActiveBackend, AppliedClue, Framing, LabelResult, LoadProgress, ModelSize, RoiRect } from '../engine/types';
 import { pct } from '../utils/record';
 import { ClueBoard } from './ClueBoard';
 
@@ -14,6 +14,9 @@ interface Props {
   engine: Engine;
   progress: LoadProgress | null;
   backend: ActiveBackend;
+  size: ModelSize;
+  onSize: (s: ModelSize) => void;
+  busy: boolean;
   names: Record<string, string>;
   framing: Framing;
   onFraming: (f: Framing) => void;
@@ -30,9 +33,9 @@ interface Props {
 }
 
 const HINT: Record<Framing, string> = {
-  whole: 'The model looks at the whole photo, as in the test.',
-  wide: 'The model looks at three squares across the photo and takes their average. For panoramas.',
-  box: 'Drag across the photo to draw a box, or pick a corner. The model then looks only there.',
+  middle: 'The model looks at the largest square in the middle of the photo, just as it did when it was tested.',
+  wide: 'The model looks at three squares, from one side of the photo to the other, and uses their average. This suits panoramas.',
+  box: 'Drag across the photo to draw a box, or pick one of the parts below. The model then looks only at that part.',
 };
 
 /** Everything a person can add to the photo: what to look at, what they already know, and the extras. */
@@ -68,7 +71,7 @@ export function Adjust(p: Props) {
       <details className="fsec">
         <summary className="fsec-h">Look at one part of the photo</summary>
         <div className="seg full" role="group" aria-label="Part of the photo">
-          {([['whole', 'Whole'], ['wide', 'Three parts'], ['box', 'A box']] as const).map(([f, label]) => (
+          {([['middle', 'The middle'], ['wide', 'Three parts'], ['box', 'A box']] as const).map(([f, label]) => (
             <button key={f} type="button" className={p.framing === f ? 'on' : ''} aria-pressed={p.framing === f} onClick={() => p.onFraming(f)}>{label}</button>
           ))}
         </div>
@@ -115,6 +118,14 @@ export function Adjust(p: Props) {
       <details className="fsec">
         <summary className="fsec-h">Model on this device</summary>
         <p className="hint">Runs on {p.backend === 'webgpu' ? 'the graphics card' : 'the processor, because this browser gives no access to the graphics card'}.</p>
+        <label className="chk" style={{ marginTop: 8 }}>
+          <input type="checkbox" checked={p.size === 'large'} disabled={p.busy} onChange={(e) => p.onSize(e.target.checked ? 'large' : 'small')} />
+          Use the larger model
+        </label>
+        <p className="hint">
+          It is a download of {MODEL.large.mb} MB instead of {MODEL.small.mb}. For half of the test photos its first place was less than {TESTED.large.median} km
+          off, instead of {TESTED.small.median} km.
+        </p>
         <button className="lnk" type="button" disabled={forgotten} onClick={() => void p.engine.forget().then(() => setForgotten(true))}>
           {forgotten ? 'Removed. The next visit downloads it again.' : 'Remove the downloaded model'}
         </button>
@@ -123,7 +134,7 @@ export function Adjust(p: Props) {
   );
 }
 
-function Words({ bitmap, engine, progress }: Props) {
+function Words({ engine, progress }: Props) {
   const [text, setText] = useState('');
   const [asPlaces, setAsPlaces] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -134,7 +145,7 @@ function Words({ bitmap, engine, progress }: Props) {
     setBusy(true);
     setError('');
     try {
-      setResult(await engine.labels(wordPart(bitmap), lines, asPlaces));
+      setResult(await engine.labels(lines, asPlaces));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -147,7 +158,7 @@ function Words({ bitmap, engine, progress }: Props) {
     <details className="fsec">
       <summary className="fsec-h">Compare the photo with your own words</summary>
       <div className="stack">
-        <p className="hint">Write places or descriptions, one per line. A second model says which line fits best. Its first use downloads {LABEL_MODEL.mb} MB. This has not been tested, so use it for ideas only.</p>
+        <p className="hint">Write places or descriptions, one on each line, and the model says which of them fits the photo best. The first time, this downloads another {WORD_MODEL.mb} MB. Nobody has tested how well it works, so please use it for ideas only.</p>
         <textarea rows={4} placeholder={'Lisbon\nPorto'} value={text} onChange={(e) => setText(e.target.value)} aria-label="Places or descriptions, one per line" />
         <label className="chk" style={{ alignSelf: 'auto' }}>
           <input type="checkbox" checked={asPlaces} onChange={(e) => setAsPlaces(e.target.checked)} />

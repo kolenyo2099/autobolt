@@ -1,4 +1,4 @@
-import type { ActiveBackend, Analysis, LabelResult, Leads, LoadProgress } from './types';
+import type { ActiveBackend, Analysis, LabelResult, Leads, LoadProgress, ModelSize } from './types';
 
 /** Talks to the worker that holds the models. */
 export class Engine {
@@ -28,8 +28,8 @@ export class Engine {
     });
   }
 
-  load(): Promise<{ backend: ActiveBackend; names: Record<string, string> }> {
-    return this.call({ type: 'load', base: new URL('./', window.location.href).href });
+  load(size: ModelSize): Promise<{ backend: ActiveBackend; names: Record<string, string> }> {
+    return this.call({ type: 'load', size, base: new URL('./', window.location.href).href });
   }
 
   /** `factors` holds countries whose weight is changed; the rest count fully unless `others` says otherwise. */
@@ -42,8 +42,9 @@ export class Engine {
     return this.call({ type: 'again', weights });
   }
 
-  labels(photo: Float32Array, labels: string[], asPlaces: boolean): Promise<LabelResult> {
-    return this.call({ type: 'labels', photo, labels, asPlaces }, [photo.buffer]);
+  /** Compares what was last read of the photo with each line. */
+  labels(labels: string[], asPlaces: boolean): Promise<LabelResult> {
+    return this.call({ type: 'labels', labels, asPlaces });
   }
 
   forget(): Promise<void> {

@@ -1,257 +1,514 @@
 {
  "made": "2026-12-27",
- "calibrated": 600,
- "few": "",
- "name": "All",
- "photos": 700,
- "country": 56,
- "median": 499,
- "within200": 37,
- "five": 59,
- "held": [
-  46,
-  79,
-  90
- ],
- "km2": [
-  110000,
-  1600000,
-  5100000
- ],
- "groups": [
-  {
-   "name": "ordinary",
-   "photos": 200,
-   "country": 71,
-   "median": 167,
-   "within200": 54,
-   "five": 78,
-   "held": [
-    72,
-    92,
-    97
-   ],
-   "km2": [
-    110000,
-    2100000,
-    8700000
-   ]
-  },
-  {
-   "name": "street",
-   "photos": 300,
-   "country": 63,
-   "median": 490,
-   "within200": 34,
-   "five": 58,
-   "held": [
-    38,
-    78,
-    92
-   ],
-   "km2": [
-    94000,
-    930000,
-    2500000
-   ]
-  },
-  {
-   "name": "street-crisis",
-   "photos": 200,
-   "country": 33,
-   "median": 1048,
-   "within200": 25,
-   "five": 44,
-   "held": [
-    33,
-    69,
-    80
-   ],
-   "km2": [
-    190000,
-    2500000,
-    7900000
-   ]
-  },
-  {
-   "name": "East Asia",
-   "photos": 44,
-   "country": 68,
-   "median": 499,
-   "within200": 36,
-   "five": 57,
-   "held": [
-    43,
-    80,
-    89
-   ],
-   "km2": [
-    49000,
-    2000000,
-    9200000
-   ]
-  },
-  {
-   "name": "Eastern Europe, Balkans & CIS",
-   "photos": 88,
-   "country": 59,
-   "median": 451,
-   "within200": 36,
-   "five": 63,
-   "held": [
-    51,
-    77,
-    91
-   ],
-   "km2": [
-    110000,
-    1200000,
-    3600000
-   ]
-  },
-  {
-   "name": "In crisis",
-   "photos": 200,
-   "country": 33,
-   "median": 1048,
-   "within200": 25,
-   "five": 44,
-   "held": [
-    33,
-    69,
-    80
-   ],
-   "km2": [
-    190000,
-    2500000,
-    7900000
-   ]
-  },
-  {
-   "name": "Latin America & Caribbean",
-   "photos": 58,
-   "country": 48,
-   "median": 1087,
-   "within200": 33,
-   "five": 55,
-   "held": [
-    33,
-    67,
-    88
-   ],
-   "km2": [
-    110000,
-    1600000,
-    4600000
-   ]
-  },
-  {
-   "name": "MENA & Africa",
-   "photos": 56,
-   "country": 43,
-   "median": 662,
-   "within200": 27,
-   "five": 61,
-   "held": [
-    48,
-    80,
-    96
-   ],
-   "km2": [
-    190000,
-    2500000,
-    9900000
-   ]
-  },
-  {
-   "name": "North America",
-   "photos": 67,
-   "country": 88,
-   "median": 174,
-   "within200": 51,
-   "five": 75,
-   "held": [
-    60,
-    93,
-    97
-   ],
-   "km2": [
-    98000,
-    1300000,
-    4000000
-   ]
-  },
-  {
-   "name": "Other",
-   "photos": 3,
-   "country": 0,
-   "median": 2590,
-   "within200": 0,
-   "five": 0,
-   "held": [
-    0,
-    0,
-    33
-   ],
-   "km2": [
-    770000,
-    9300000,
-    24000000
-   ]
-  },
-  {
-   "name": "SE Asia & Oceania",
-   "photos": 78,
-   "country": 69,
-   "median": 456,
-   "within200": 41,
-   "five": 64,
-   "held": [
-    59,
-    87,
-    97
-   ],
-   "km2": [
-    100000,
-    2400000,
-    5500000
-   ]
-  },
-  {
-   "name": "South Asia",
-   "photos": 43,
-   "country": 74,
-   "median": 331,
-   "within200": 44,
-   "five": 65,
-   "held": [
-    49,
-    93,
-    95
-   ],
-   "km2": [
-    100000,
-    810000,
-    2500000
-   ]
-  },
-  {
-   "name": "Western & Central Europe",
-   "photos": 63,
-   "country": 79,
-   "median": 116,
-   "within200": 67,
-   "five": 87,
-   "held": [
-    63,
-    97,
-    97
-   ],
-   "km2": [
-    51000,
-    290000,
-    870000
-   ]
-  }
- ]
+ "few": "Fewer than 100 of the photos it learned from were taken in each of these 35 countries and territories, so expect less there: American Samoa, Anguilla, British Indian Ocean Territory, Burundi, Central African Republic, Chad, Christmas Island, Comoros, Congo, Cook Islands, Djibouti, Equatorial Guinea, Eritrea, Gabon, Guinea, Guinea-Bissau, Kiribati, Marshall Islands, Micronesia, Montserrat, Nauru, Niger, Norfolk Island, Northern Mariana Islands, Saint Helena, Saint Martin, Saint Pierre and Miquelon, San Marino, Somalia, South Georgia and South Sandwich Islands, Sudan, São Tomé and Príncipe, Wallis and Futuna, Western Sahara, Yemen.",
+ "small": {
+  "calibrated": 2285,
+  "name": "All",
+  "photos": 2283,
+  "country": 59,
+  "median": 380,
+  "within200": 38,
+  "five": 63,
+  "held": [
+   60,
+   85,
+   94
+  ],
+  "km2": [
+   190000,
+   1300000,
+   4100000
+  ],
+  "groups": [
+   {
+    "name": "Indoor photos",
+    "photos": 560,
+    "country": 14,
+    "median": 2027,
+    "within200": 12,
+    "five": 32,
+    "held": [
+     48,
+     80,
+     91
+    ],
+    "km2": [
+     430000,
+     3300000,
+     9900000
+    ]
+   },
+   {
+    "name": "Travel and everyday photos",
+    "photos": 595,
+    "country": 61,
+    "median": 304,
+    "within200": 43,
+    "five": 74,
+    "held": [
+     67,
+     89,
+     97
+    ],
+    "km2": [
+     120000,
+     880000,
+     3300000
+    ]
+   },
+   {
+    "name": "The same, countries in crisis",
+    "photos": 278,
+    "country": 32,
+    "median": 918,
+    "within200": 32,
+    "five": 50,
+    "held": [
+     50,
+     79,
+     90
+    ],
+    "km2": [
+     230000,
+     1700000,
+     5800000
+    ]
+   },
+   {
+    "name": "Photos taken along roads",
+    "photos": 1000,
+    "country": 69,
+    "median": 417,
+    "within200": 34,
+    "five": 62,
+    "held": [
+     59,
+     85,
+     95
+    ],
+    "km2": [
+     260000,
+     1600000,
+     4700000
+    ]
+   },
+   {
+    "name": "The same, countries in crisis",
+    "photos": 410,
+    "country": 49,
+    "median": 298,
+    "within200": 44,
+    "five": 61,
+    "held": [
+     59,
+     81,
+     89
+    ],
+    "km2": [
+     170000,
+     1000000,
+     3400000
+    ]
+   },
+   {
+    "name": "East Asia",
+    "photos": 208,
+    "country": 67,
+    "median": 347,
+    "within200": 44,
+    "five": 69,
+    "held": [
+     56,
+     81,
+     91
+    ],
+    "km2": [
+     90000,
+     490000,
+     2500000
+    ]
+   },
+   {
+    "name": "Eastern Europe, Balkans and Central Asia",
+    "photos": 193,
+    "country": 55,
+    "median": 422,
+    "within200": 28,
+    "five": 56,
+    "held": [
+     56,
+     84,
+     94
+    ],
+    "km2": [
+     270000,
+     1500000,
+     3900000
+    ]
+   },
+   {
+    "name": "Latin America and Caribbean",
+    "photos": 214,
+    "country": 63,
+    "median": 583,
+    "within200": 34,
+    "five": 59,
+    "held": [
+     60,
+     84,
+     95
+    ],
+    "km2": [
+     350000,
+     2100000,
+     6500000
+    ]
+   },
+   {
+    "name": "Middle East and Africa",
+    "photos": 203,
+    "country": 51,
+    "median": 436,
+    "within200": 36,
+    "five": 69,
+    "held": [
+     65,
+     90,
+     96
+    ],
+    "km2": [
+     170000,
+     1100000,
+     3700000
+    ]
+   },
+   {
+    "name": "North America",
+    "photos": 198,
+    "country": 88,
+    "median": 262,
+    "within200": 43,
+    "five": 69,
+    "held": [
+     71,
+     93,
+     97
+    ],
+    "km2": [
+     290000,
+     2200000,
+     7200000
+    ]
+   },
+   {
+    "name": "South Asia",
+    "photos": 204,
+    "country": 65,
+    "median": 432,
+    "within200": 35,
+    "five": 64,
+    "held": [
+     61,
+     83,
+     97
+    ],
+    "km2": [
+     280000,
+     1900000,
+     5800000
+    ]
+   },
+   {
+    "name": "Southeast Asia and Oceania",
+    "photos": 196,
+    "country": 74,
+    "median": 441,
+    "within200": 31,
+    "five": 67,
+    "held": [
+     64,
+     90,
+     96
+    ],
+    "km2": [
+     210000,
+     1200000,
+     3700000
+    ]
+   },
+   {
+    "name": "Western and Central Europe",
+    "photos": 179,
+    "country": 65,
+    "median": 192,
+    "within200": 52,
+    "five": 79,
+    "held": [
+     62,
+     89,
+     98
+    ],
+    "km2": [
+     92000,
+     490000,
+     1400000
+    ]
+   }
+  ]
+ },
+ "large": {
+  "calibrated": 2285,
+  "name": "All",
+  "photos": 2283,
+  "country": 59,
+  "median": 380,
+  "within200": 38,
+  "five": 63,
+  "held": [
+   60,
+   85,
+   94
+  ],
+  "km2": [
+   190000,
+   1300000,
+   4100000
+  ],
+  "groups": [
+   {
+    "name": "Indoor photos",
+    "photos": 560,
+    "country": 14,
+    "median": 2027,
+    "within200": 12,
+    "five": 32,
+    "held": [
+     48,
+     80,
+     91
+    ],
+    "km2": [
+     430000,
+     3300000,
+     9900000
+    ]
+   },
+   {
+    "name": "Travel and everyday photos",
+    "photos": 595,
+    "country": 61,
+    "median": 304,
+    "within200": 43,
+    "five": 74,
+    "held": [
+     67,
+     89,
+     97
+    ],
+    "km2": [
+     120000,
+     880000,
+     3300000
+    ]
+   },
+   {
+    "name": "The same, countries in crisis",
+    "photos": 278,
+    "country": 32,
+    "median": 918,
+    "within200": 32,
+    "five": 50,
+    "held": [
+     50,
+     79,
+     90
+    ],
+    "km2": [
+     230000,
+     1700000,
+     5800000
+    ]
+   },
+   {
+    "name": "Photos taken along roads",
+    "photos": 1000,
+    "country": 69,
+    "median": 417,
+    "within200": 34,
+    "five": 62,
+    "held": [
+     59,
+     85,
+     95
+    ],
+    "km2": [
+     260000,
+     1600000,
+     4700000
+    ]
+   },
+   {
+    "name": "The same, countries in crisis",
+    "photos": 410,
+    "country": 49,
+    "median": 298,
+    "within200": 44,
+    "five": 61,
+    "held": [
+     59,
+     81,
+     89
+    ],
+    "km2": [
+     170000,
+     1000000,
+     3400000
+    ]
+   },
+   {
+    "name": "East Asia",
+    "photos": 208,
+    "country": 67,
+    "median": 347,
+    "within200": 44,
+    "five": 69,
+    "held": [
+     56,
+     81,
+     91
+    ],
+    "km2": [
+     90000,
+     490000,
+     2500000
+    ]
+   },
+   {
+    "name": "Eastern Europe, Balkans and Central Asia",
+    "photos": 193,
+    "country": 55,
+    "median": 422,
+    "within200": 28,
+    "five": 56,
+    "held": [
+     56,
+     84,
+     94
+    ],
+    "km2": [
+     270000,
+     1500000,
+     3900000
+    ]
+   },
+   {
+    "name": "Latin America and Caribbean",
+    "photos": 214,
+    "country": 63,
+    "median": 583,
+    "within200": 34,
+    "five": 59,
+    "held": [
+     60,
+     84,
+     95
+    ],
+    "km2": [
+     350000,
+     2100000,
+     6500000
+    ]
+   },
+   {
+    "name": "Middle East and Africa",
+    "photos": 203,
+    "country": 51,
+    "median": 436,
+    "within200": 36,
+    "five": 69,
+    "held": [
+     65,
+     90,
+     96
+    ],
+    "km2": [
+     170000,
+     1100000,
+     3700000
+    ]
+   },
+   {
+    "name": "North America",
+    "photos": 198,
+    "country": 88,
+    "median": 262,
+    "within200": 43,
+    "five": 69,
+    "held": [
+     71,
+     93,
+     97
+    ],
+    "km2": [
+     290000,
+     2200000,
+     7200000
+    ]
+   },
+   {
+    "name": "South Asia",
+    "photos": 204,
+    "country": 65,
+    "median": 432,
+    "within200": 35,
+    "five": 64,
+    "held": [
+     61,
+     83,
+     97
+    ],
+    "km2": [
+     280000,
+     1900000,
+     5800000
+    ]
+   },
+   {
+    "name": "Southeast Asia and Oceania",
+    "photos": 196,
+    "country": 74,
+    "median": 441,
+    "within200": 31,
+    "five": 67,
+    "held": [
+     64,
+     90,
+     96
+    ],
+    "km2": [
+     210000,
+     1200000,
+     3700000
+    ]
+   },
+   {
+    "name": "Western and Central Europe",
+    "photos": 179,
+    "country": 65,
+    "median": 192,
+    "within200": 52,
+    "five": 79,
+    "held": [
+     62,
+     89,
+     98
+    ],
+    "km2": [
+     92000,
+     490000,
+     1400000
+    ]
+   }
+  ]
+ }
 }
