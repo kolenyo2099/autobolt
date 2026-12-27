@@ -1,58 +1,48 @@
-/** "About this model": what runs, how it was measured, and the licence. */
+import { LABEL_MODEL, MODEL, TESTED } from '../engine/models';
+
+const mkm2 = (v: number) => `${(v / 1e6).toLocaleString('en', { maximumSignificantDigits: 2 })}`;
+
+/** What runs, how it was tested, where it is weak, sources and licences. */
 export function About() {
   return (
     <details className="about">
-      <summary>About this model, its accuracy and its licence</summary>
-      <h4>What runs</h4>
+      <summary>How it works, how it was tested, and where it is weak</summary>
+      <h3>How it works</h3>
       <p>
-        AutoBolt runs <a href="https://huggingface.co/geolocal/StreetCLIP">StreetCLIP</a>, an image model trained on
-        street-level photos, inside your browser with ONNX Runtime. A small geocell head on top of StreetCLIP scores 5,000
-        areas of the world, built from the OSV-5M street-photo dataset, and the leads are the highest-scoring areas. The
-        same model also scores 125 countries and six kinds of visual clue by comparing the photo with text descriptions.
-        Nothing is sent to a server; the only downloads are the model files.
+        An image model turns the photo into a list of numbers. AutoBolt compares that list with photos whose places are
+        known and spreads 100% of its weight over the world. The shaded areas, the five places and the countries all come
+        from that one spread. Nothing is uploaded; the only downloads are the model and the page itself.
       </p>
-      <h4>How accurate it is</h4>
+      <h3>How it was tested</h3>
       <p>
-        We measured the app in a browser on 1,920 held-out test photos (240 from each of eight world regions, from the
-        OSV-5M test set and MP16, at least 1 km from any training photo). With the compact model, half of the guesses
-        were more than 477 km from the true location, 33.5% were within 200 km, and the top country was right for 57%.
-        On 480 of those photos, the true location was within 200 km of the estimate or one of the five ranked leads 57% of the time. The
-        more accurate model was measured on a 240-photo sample only, where its median error was 402 km against 498 km
-        for the compact model. The best-matching city name was a worse guess than the geocell, with a median error of
-        762 km, which is why AutoBolt does not lead with it.
+        On {TESTED.photos.toLocaleString('en')} photos with known places that the model had not learned from. How much had
+        to be shaded to hold the true place was set on {TESTED.calibrated.toLocaleString('en')} other photos.
       </p>
-      <p>
-        These figures describe ordinary outdoor street photos. Indoor scenes, close-ups, aerial views, screenshots and
-        heavily edited images are outside what the model learned, and its leads for them mean little.
-      </p>
-      <h4>Licence</h4>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr><th>Test photos</th><th>Number</th><th>First country right</th><th>First place off by (half were closer)</th><th>One of five within 200 km</th><th>Inside the “8 of 10” area</th><th>Size of that area (million km²)</th></tr>
+          </thead>
+          <tbody>
+            {[{ ...TESTED, name: 'All' }, ...TESTED.groups].map((g) => (
+              <tr key={g.name}><td>{g.name}</td><td>{g.photos}</td><td>{g.country}%</td><td>{g.median.toLocaleString('en')} km</td><td>{g.five}%</td><td>{g.held[1]}%</td><td>{mkm2(g.km2[1])}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <h3>Where it is weak</h3>
       <ul>
-        <li>
-          StreetCLIP is licensed{' '}
-          <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> (non-commercial use, with
-          attribution to its authors, Haas, Alberti and Skreta).
-        </li>
-        <li>
-          The geocell head is derived from{' '}
-          <a href="https://huggingface.co/Daggerabuse/geoguessr-streetclip-geocells">Daggerabuse/geoguessr-streetclip-geocells</a>,
-          also CC BY-NC 4.0, which was trained on OSV-5M data.
-        </li>
-        <li>
-          The browser copies of the model are in{' '}
-          <a href="https://huggingface.co/kolenyo/autobolt-models/tree/5db26d38877b1db399c73efcf2deb8158ae2700a">
-            kolenyo/autobolt-models
-          </a>
-          , pinned to one commit, under the same non-commercial licence.
-        </li>
-        <li>
-          Country borders are from Natural Earth through world-atlas (public domain). Clue tables are compiled from the
-          open-source <a href="https://github.com/Oldcircle/geo-sleuth">geo-sleuth</a> project.
-        </li>
+        {TESTED.few && <li>{TESTED.few}</li>}
+        <li>It was tested on outdoor photos from streets and travel. Indoor photos, close-ups, aerial views, night scenes and screenshots were not tested.</li>
+        <li>It has no idea when a photo was taken, and it does not read signs. Look for writing, plates and landmarks yourself.</li>
       </ul>
-      <p>
-        Use is limited to non-commercial purposes. Whether a given use counts as non-commercial is for the lab to
-        decide, not this page.
-      </p>
+      <h3>Sources and licences</h3>
+      <ul>
+        <li>Image model: <a href={MODEL.about}>{MODEL.name}</a>, {MODEL.licence}.</li>
+        <li>Word comparison: <a href="https://huggingface.co/geolocal/StreetCLIP">StreetCLIP</a> by Haas, Alberti and Skreta, <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>, {LABEL_MODEL.mb} MB on first use. Non-commercial use only.</li>
+        <li>Known photos: <a href="https://huggingface.co/datasets/osv5m/osv5m">OpenStreetView-5M</a>, from Mapillary, CC BY-SA 4.0.</li>
+        <li>Towns: <a href="https://www.geonames.org/">GeoNames</a>, CC BY 4.0. Borders: Natural Earth, public domain. Clue tables: <a href="https://github.com/Oldcircle/geo-sleuth">geo-sleuth</a>.</li>
+      </ul>
     </details>
   );
 }

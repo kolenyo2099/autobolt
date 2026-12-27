@@ -1,80 +1,63 @@
-import type {
-  ActiveBackend,
-  AnalysisMode,
-  AnalysisResult,
-  BackendMode,
-  CustomProbeResult,
-  LoadProgress,
-  RegionFilter,
-  VisionPrecision,
-} from './types';
+import type { ActiveBackend, Analysis, LabelResult, Leads, LoadProgress } from './types';
 
-type ProgressListener = (progress: LoadProgress) => void;
-
-export class StreetClipClient {
-  private worker: Worker;
+/** Talks to the worker that holds the models. */
+export class Engine {
+  private worker = new Worker(new URL('../workers/engine.worker.ts', import.meta.url), { type: 'module' });
   private nextId = 1;
-  private pending = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
-  private progressListeners = new Set<ProgressListener>();
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
-  constructor() {
-    this.worker = new Worker(new URL('../workers/streetclip.worker.ts', import.meta.url), { type: 'module' });
-    this.worker.onmessage = (event: MessageEvent) => {
-      const data = event.data;
-      if (data?.type === 'progress') {
-        for (const cb of this.progressListeners) cb(data.progress as LoadProgress);
-        return;
-      }
-      if (data?.type === 'response') {
-        const entry = this.pending.get(data.id);
-        if (!entry) return;
-        this.pending.delete(data.id);
-        if (data.ok) entry.resolve(data.result);
-        else entry.reject(new Error(data.error || 'Worker error'));
-      }
+  constructor(onProgress: (p: LoadProgress) => void) {
+    this.worker.onmessage = ({ data }: MessageEvent) => {
+      if (data.type === 'progress') return onProgress(data.progress);
+      const entry = this.pending.get(data.id);
+      this.pending.delete(data.id);
+      if (data.ok) entry?.resolve(data.result);
+      else entry?.reject(new Error(data.error || 'The model stopped'));
     };
-    this.worker.onerror = (err) => {
-      for (const [, entry] of this.pending) entry.reject(new Error(err.message || 'Worker crashed'));
+    this.worker.onerror = (e) => {
+      for (const entry of this.pending.values()) entry.reject(new Error(e.message || 'The model stopped'));
       this.pending.clear();
     };
   }
 
-  onProgress(listener: ProgressListener): () => void {
-    this.progressListeners.add(listener);
-    return () => this.progressListeners.delete(listener);
-  }
-
-  private call<T>(payload: Record<string, unknown>, transfer: Transferable[] = []): Promise<T> {
+  private call<T>(message: Record<string, unknown>, transfer: Transferable[] = []): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.worker.postMessage({ ...payload, id }, transfer);
+      this.worker.postMessage({ ...message, id }, transfer);
     });
   }
 
-  init(backendMode: BackendMode, visionPrecision: VisionPrecision = 'q4'): Promise<{ backend: ActiveBackend }> {
-    const baseUrl = new URL('./', window.location.href).href;
-    return this.call({ type: 'init', backendMode, visionPrecision, baseUrl });
+  load(): Promise<{ backend: ActiveBackend; names: Record<string, string> }> {
+    return this.call({ type: 'load', base: new URL('./', window.location.href).href });
   }
 
-  analyze(params: { crops336: Float32Array[]; mode: AnalysisMode; regionFilter?: RegionFilter }): Promise<AnalysisResult> {
-    return this.call({ type: 'analyze', ...params }, params.crops336.map((c) => c.buffer));
+  /** `factors` holds countries whose weight is changed; the rest count fully unless `others` says otherwise. */
+  analyze(parts: Float32Array[], weights: Weights): Promise<Analysis> {
+    return this.call({ type: 'analyze', parts, weights }, parts.map((p) => p.buffer));
   }
 
-  rescore(regionFilter?: RegionFilter): Promise<AnalysisResult> {
-    return this.call({ type: 'rescore', regionFilter });
+  /** The same photo with other country weights; takes no new look at the photo. */
+  again(weights: Weights): Promise<Leads> {
+    return this.call({ type: 'again', weights });
   }
 
-  customProbe(imageEmbed: Float32Array, labels: string[], useStreetTemplate: boolean): Promise<CustomProbeResult> {
-    const embedCopy = new Float32Array(imageEmbed);
-    return this.call({ type: 'customProbe', imageEmbed: embedCopy, labels, useStreetTemplate }, [embedCopy.buffer]);
+  labels(photo: Float32Array, labels: string[], asPlaces: boolean): Promise<LabelResult> {
+    return this.call({ type: 'labels', photo, labels, asPlaces }, [photo.buffer]);
   }
 
-  clearCache(): Promise<boolean> {
-    return this.call({ type: 'clearCache' });
+  forget(): Promise<void> {
+    return this.call({ type: 'forget' });
   }
 
   dispose(): void {
     this.worker.terminate();
   }
+}
+
+export interface Weights {
+  /** Only this country, when known. */
+  only: string | null;
+  /** One list of fitting countries per clue; the others count CLUE_FACTOR. */
+  clues: string[][];
 }

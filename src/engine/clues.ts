@@ -1,284 +1,88 @@
-import type { ClueMatch, ScoredCountry } from './types';
+import type { Clue } from './types.ts';
 
-interface CallingCodeItem {
-  country: string;
-  utc?: string;
-}
-
-interface DrivingSideItem {
-  side: 'left' | 'right';
-  switched?: string;
-  note?: string;
-}
-
-interface TerritoryItem {
-  name: string;
-  region: string;
-  subregion: string;
-  status: string;
-}
-
-interface PrefixEntry {
+/** Looks a clue up in the bundled tables: calling codes, side of the road, number plates, area codes, territories. */
+interface Entry {
   admin1?: string;
   admin2?: string;
   city?: string;
   note?: string;
 }
-
-interface RegionPackData {
-  country: string;
-  plates: Record<string, PrefixEntry[]>;
-  areaCodes: Record<string, PrefixEntry[]>;
+interface Tables {
+  callingCodes: Record<string, Array<{ country: string }>>;
+  drivingSide: Record<string, { side: 'left' | 'right' }>;
+  territories: Record<string, Array<{ name: string; region: string; subregion: string; status: string }>>;
+  regionPacks: Record<string, { country: string; plates: Record<string, Entry[]>; areaCodes: Record<string, Entry[]> }>;
 }
 
-interface CluesBundle {
-  callingCodes: Record<string, CallingCodeItem[]>;
-  drivingSide: Record<string, DrivingSideItem>;
-  territories: Record<string, TerritoryItem[]>;
-  regionPacks: Record<string, RegionPackData>;
-}
+let tables: Promise<Tables> | null = null;
+const load = () =>
+  (tables ??= fetch('data/clues_tables.json').then((r) => {
+    if (!r.ok) throw new Error('The clue tables could not be loaded.');
+    return r.json();
+  }));
 
-let bundleCache: CluesBundle | null = null;
-let bundlePromise: Promise<CluesBundle> | null = null;
-
-export async function loadCluesBundle(): Promise<CluesBundle> {
-  if (bundleCache) return bundleCache;
-  if (!bundlePromise) {
-    const url = new URL('data/clues_tables.json', new URL('./', window.location.href)).href;
-    bundlePromise = fetch(url)
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status} fetching clues_tables.json`);
-        return r.json() as Promise<CluesBundle>;
-      })
-      .then((data) => {
-        bundleCache = data;
-        return data;
-      });
-  }
-  return bundlePromise;
-}
-
-const COUNTRY_ALIASES: Record<string, string> = {
-  usa: 'united states',
-  'united states of america': 'united states',
-  uk: 'united kingdom',
-  'great britain': 'united kingdom',
-  'republic of korea': 'south korea',
-  korea: 'south korea',
-  turkiye: 'turkey',
-  türkiye: 'turkey',
-  czechia: 'czech republic',
-  'russian federation': 'russia',
-  'viet nam': 'vietnam',
-  "cote d'ivoire": 'ivory coast',
-  'uae': 'united arab emirates',
+// names in the tables that differ from the names AutoBolt shows
+const SAME: Record<string, string> = {
+  usa: 'united states', 'united states of america': 'united states', uk: 'united kingdom', 'great britain': 'united kingdom',
+  'republic of korea': 'south korea', korea: 'south korea', turkiye: 'turkey', türkiye: 'turkey', 'czech republic': 'czechia',
+  'russian federation': 'russia', 'viet nam': 'vietnam', "cote d'ivoire": 'ivory coast', "côte d'ivoire": 'ivory coast',
+  'côte d’ivoire': 'ivory coast', uae: 'united arab emirates', burma: 'myanmar', swaziland: 'eswatini', 'cape verde': 'cabo verde',
+  'democratic republic of the congo': 'dr congo', 'congo, democratic republic of the': 'dr congo', 'congo-kinshasa': 'dr congo',
+  'republic of the congo': 'congo', 'congo-brazzaville': 'congo', 'east timor': 'timor-leste', macedonia: 'north macedonia',
+  'palestinian territories': 'palestine', 'state of palestine': 'palestine', macau: 'macao', 'the bahamas': 'bahamas', 'the gambia': 'gambia',
+  holland: 'netherlands', 'the netherlands': 'netherlands', 'lao pdr': 'laos', 'brunei darussalam': 'brunei', 'hong kong sar china': 'hong kong',
+};
+const plain = (s: string) => {
+  const low = s.toLowerCase().replace(/\(.*?\)/g, '').replace(/ & /g, ' and ').replace(/\bst\b\.? /g, 'saint ').replace(/\s+/g, ' ').trim();
+  return SAME[low] ?? low;
 };
 
-function normName(s: string): string {
-  const low = s.toLowerCase().replace(/\(.*?\)/g, '').trim();
-  return COUNTRY_ALIASES[low] ?? low;
+export function codesOf(names: string[], countries: Record<string, string>): string[] {
+  const wanted = new Set(names.map(plain));
+  return Object.entries(countries).filter(([, name]) => wanted.has(plain(name))).map(([code]) => code);
 }
 
-export function matchCountryCodesByName(
-  names: string[],
-  catalogCountries: ScoredCountry[],
-): string[] {
-  const out = new Set<string>();
-  const targets = names.map(normName).filter(Boolean);
-  for (const c of catalogCountries) {
-    const cn = normName(c.name);
-    for (const t of targets) {
-      if (cn === t || (t.length >= 4 && (cn.includes(t) || t.includes(cn)))) {
-        out.add(c.code);
-      }
-    }
+const list = (names: string[], most = 6) => (names.length > most ? `${names.slice(0, most).join(', ')} and ${names.length - most} more` : names.join(', '));
+const place = (e: Entry) => [e.city, e.admin2, e.admin1].filter(Boolean).join(', ') || e.note || '';
+
+export function findClues(query: string, t: Tables, countries: Record<string, string>): Clue[] {
+  const q = query.trim();
+  const low = q.toLowerCase();
+  const out: Clue[] = [];
+  const side = /^(left|lht|left[- ]hand.*)$/.test(low) ? 'left' : /^(right|rht|right[- ]hand.*)$/.test(low) ? 'right' : null;
+  if (side) {
+    const codes = codesOf(Object.entries(t.drivingSide).filter(([, v]) => v.side === side).map(([k]) => k), countries);
+    out.push({ id: `side-${side}`, title: `Traffic drives on the ${side}`, detail: `${codes.length} countries`, codes });
   }
-  return Array.from(out);
-}
-
-export function lookupCallingCode(
-  rawInput: string,
-  bundle: CluesBundle,
-  catalogCountries: ScoredCountry[],
-): ClueMatch[] {
-  const digits = rawInput.replace(/[^\d-]/g, '').replace(/^-+/, '');
-  if (!digits) return [];
-
-  const results: ClueMatch[] = [];
-  const exact = bundle.callingCodes[digits];
-  if (exact && exact.length > 0) {
-    const names = exact.map((e) => e.country);
-    const codes = matchCountryCodesByName(names, catalogCountries);
-    results.push({
-      id: `call-${digits}`,
-      kind: 'calling-code',
-      title: `Calling code +${digits} → ${names.join(', ')}`,
-      subtitle: `Matches ${exact.map((e) => (e.utc ? `${e.country} (UTC${e.utc})` : e.country)).join(' · ')}`,
-      countryCodes: codes,
-      likelihoodRatio: 6.5,
-      status: 'read',
-    });
-    return results;
-  }
-
-  // Try longest prefix match (up to 4 digits)
-  for (let len = Math.min(4, digits.length); len >= 1; len--) {
-    const prefix = digits.slice(0, len);
-    const hit = bundle.callingCodes[prefix];
-    if (hit && hit.length > 0) {
-      const names = hit.map((e) => e.country);
-      const codes = matchCountryCodesByName(names, catalogCountries);
-      results.push({
-        id: `call-pfx-${prefix}`,
-        kind: 'calling-code',
-        title: `Calling prefix +${prefix} → ${names.join(', ')}`,
-        subtitle: `Longest international prefix match from "${rawInput.trim()}"`,
-        countryCodes: codes,
-        likelihoodRatio: 4.5,
-        status: 'read',
-      });
+  if (/^(\+|00)?\s?\d[\d\s-]{0,20}$/.test(q)) {
+    const digits = q.replace(/^\s*(\+|00)/, '').replace(/\D/g, '');
+    const byDigits = new Map(Object.entries(t.callingCodes).map(([k, v]) => [k.replace(/\D/g, ''), v]));
+    // a full number starts with its country's code; the longest code that fits is the right one
+    for (let n = Math.min(7, digits.length); n > 0; n--) {
+      const hit = byDigits.get(digits.slice(0, n));
+      if (!hit?.length) continue;
+      const names = hit.map((h) => h.country);
+      out.push({ id: `call-${digits.slice(0, n)}`, title: `Phone code +${digits.slice(0, n)}`, detail: list(names), codes: codesOf(names, countries) });
       break;
     }
   }
-  return results;
+  for (const [code, pack] of Object.entries(t.regionPacks)) {
+    const plate = pack.plates[q] ?? pack.plates[q.toUpperCase()];
+    if (plate?.length) out.push({ id: `plate-${code}-${q}`, title: `Number plate ${q}: ${pack.country}`, detail: list(plate.map(place).filter(Boolean), 3), codes: codesOf([pack.country], countries) });
+    const area = pack.areaCodes[q];
+    if (area?.length) out.push({ id: `area-${code}-${q}`, title: `Area code ${q}: ${pack.country}`, detail: list(area.map(place).filter(Boolean), 3), codes: codesOf([pack.country], countries) });
+  }
+  if (low.length >= 3) {
+    const named = codesOf([q], countries);
+    if (named.length) out.push({ id: `country-${named[0]}`, title: countries[named[0]], detail: 'Country', codes: named });
+    for (const [owner, items] of Object.entries(t.territories))
+      for (const i of items)
+        if (i.name.toLowerCase().includes(low))
+          out.push({ id: `land-${owner}-${i.name}`, title: `${i.name} (${owner})`, detail: `${i.status}, ${i.subregion || i.region}`, codes: codesOf([i.name, owner], countries) });
+  }
+  return out.slice(0, 8);
 }
 
-export function lookupDrivingSide(
-  side: 'left' | 'right',
-  bundle: CluesBundle,
-  catalogCountries: ScoredCountry[],
-): ClueMatch {
-  const names = Object.entries(bundle.drivingSide)
-    .filter(([, v]) => v.side === side)
-    .map(([k]) => k);
-  const codes = matchCountryCodesByName(names, catalogCountries);
-  // Fallback also checks catalogCountries driving attribute
-  for (const c of catalogCountries) {
-    if (c.driving === side && !codes.includes(c.code)) codes.push(c.code);
-  }
-  return {
-    id: `drive-${side}`,
-    kind: 'driving-side',
-    title: `${side === 'left' ? 'Left-hand' : 'Right-hand'} traffic (${codes.length} catalog countries)`,
-    subtitle:
-      side === 'left'
-        ? 'Favors UK, Ireland, Japan, Australia, New Zealand, India, Southern Africa, SE Asia'
-        : 'Favors Continental Europe, Americas, China, Korea, Middle East',
-    countryCodes: codes,
-    likelihoodRatio: side === 'left' ? 3.5 : 2.2,
-    status: 'observed',
-  };
-}
-
-export function lookupPlateOrArea(
-  rawQuery: string,
-  bundle: CluesBundle,
-  catalogCountries: ScoredCountry[],
-  countryCodeHint?: string,
-): ClueMatch[] {
-  const q = rawQuery.trim();
-  if (!q) return [];
-  const qUp = q.toUpperCase();
-  const matches: ClueMatch[] = [];
-
-  for (const [cc, pack] of Object.entries(bundle.regionPacks)) {
-    if (countryCodeHint && countryCodeHint !== cc) continue;
-    const ccCodes = matchCountryCodesByName([pack.country], catalogCountries);
-
-    const pHit = pack.plates[q] ?? pack.plates[qUp];
-    if (pHit && pHit.length > 0) {
-      const desc = pHit
-        .map((e) => [e.admin1, e.admin2, e.city, e.note].filter(Boolean).join(' · '))
-        .join(' | ');
-      matches.push({
-        id: `plate-${cc}-${qUp}`,
-        kind: 'plate',
-        title: `${pack.country} (${cc}) Plate "${q}" → ${pHit.map((e) => e.admin1 ?? e.city).filter(Boolean).join(', ')}`,
-        subtitle: desc,
-        countryCodes: ccCodes,
-        likelihoodRatio: 5.0,
-        status: 'read',
-      });
-    }
-
-    const aHit = pack.areaCodes[q] ?? pack.areaCodes[q.replace(/^\+/, '')];
-    if (aHit && aHit.length > 0) {
-      const desc = aHit
-        .map((e) => [e.admin1, e.admin2, e.city, e.note].filter(Boolean).join(' · '))
-        .join(' | ');
-      matches.push({
-        id: `area-${cc}-${q}`,
-        kind: 'area-code',
-        title: `${pack.country} (${cc}) Area Code "${q}" → ${aHit.map((e) => e.admin1 ?? e.city).filter(Boolean).join(', ')}`,
-        subtitle: desc,
-        countryCodes: ccCodes,
-        likelihoodRatio: 5.5,
-        status: 'read',
-      });
-    }
-  }
-  return matches.slice(0, 8);
-}
-
-export function lookupTerritory(
-  rawQuery: string,
-  bundle: CluesBundle,
-  catalogCountries: ScoredCountry[],
-): ClueMatch[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (q.length < 3) return [];
-  const matches: ClueMatch[] = [];
-
-  for (const [sov, items] of Object.entries(bundle.territories)) {
-    for (const item of items) {
-      if (
-        item.name.toLowerCase().includes(q) ||
-        sov.toLowerCase().includes(q) ||
-        item.subregion.toLowerCase().includes(q)
-      ) {
-        const codes = matchCountryCodesByName([item.name, sov], catalogCountries);
-        matches.push({
-          id: `terr-${sov}-${item.name}`.replace(/\s+/g, '-'),
-          kind: 'territory',
-          title: `${item.name} (${sov})`,
-          subtitle: `${item.status} · ${item.region} / ${item.subregion}`,
-          countryCodes: codes,
-          likelihoodRatio: 3.0,
-          status: 'read',
-        });
-        if (matches.length >= 6) return matches;
-      }
-    }
-  }
-  return matches;
-}
-
-export async function searchAllClues(
-  query: string,
-  catalogCountries: ScoredCountry[],
-  countryHint?: string,
-): Promise<ClueMatch[]> {
-  const bundle = await loadCluesBundle();
-  const q = query.trim();
-  if (!q) return [];
-
-  const results: ClueMatch[] = [];
-  const low = q.toLowerCase();
-
-  if (low === 'left' || low === 'lht' || low.includes('left-hand')) {
-    results.push(lookupDrivingSide('left', bundle, catalogCountries));
-  } else if (low === 'right' || low === 'rht' || low.includes('right-hand')) {
-    results.push(lookupDrivingSide('right', bundle, catalogCountries));
-  }
-
-  if (/^\+?\d[\d\s-]{0,7}$/.test(q)) {
-    results.push(...lookupCallingCode(q, bundle, catalogCountries));
-  }
-
-  results.push(...lookupPlateOrArea(q, bundle, catalogCountries, countryHint));
-  if (results.length < 6) {
-    results.push(...lookupTerritory(q, bundle, catalogCountries));
-  }
-
-  return results;
+export async function searchClues(query: string, countries: Record<string, string>): Promise<Clue[]> {
+  return query.trim() ? findClues(query, await load(), countries) : [];
 }
