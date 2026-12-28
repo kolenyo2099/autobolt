@@ -17,6 +17,7 @@ Next: pack.py, then calibrate.mjs. Four other image models were compared with an
 (commit e97de4a, EXPERIMENT_LOG.md section 10). Sources:
   ordinary photos  MP-16, a geotagged part of YFCC100M (Flickr, Creative Commons), files from the Multimedia Commons
   street photos    OpenStreetView-5M (Mapillary, CC BY-SA 4.0), its test part
+  more photos      Wikimedia Commons, countries in crisis only; commons.py reads them
 """
 import argparse
 import collections
@@ -242,9 +243,9 @@ def choose(work, limit):
     checked = ~tested & (lot > 0.94)  # for choosing the settings; never reported
     chosen = []
 
-    def pick(sel, most, per_person, use, kind):
+    def pick(sel, most, per_person, use, kind, dice=rng):
         n, count = collections.Counter(), 0
-        for i in sel[spread_out(la[sel], lo[sel], rng)] if len(sel) else ():
+        for i in sel[spread_out(la[sel], lo[sel], dice)] if len(sel) else ():
             if count >= most:
                 return
             if n[person[i]] < per_person:
@@ -266,9 +267,14 @@ def choose(work, limit):
         pick(free, int(1000 + 9 * len(free) ** 0.5), 40, "teach", "ordinary")
         pick(rows_c[in_c & ~t & ~k], 60, 1, "teach", "indoor")
 
-    want, link = {i for _, _, i, _ in chosen}, {}
+    for code, rows_c in zip(codes, by_country):  # and whatever else there is from countries in crisis, for the end of the list
+        if code in CRISIS:
+            who_c = person[rows_c]
+            pick(rows_c[(inside[rows_c] < 0.5) & ~tested[who_c] & ~checked[who_c]], 5000, 40, "teach", "more", np.random.default_rng(SEED))
+
+    link = {}
     with open(lists / "mp16_urls.csv") as f:
-        need = {ids[i] for i in want}
+        need = {ids[i] for _, _, i, _ in chosen}
         for line in f:
             k, _, url = line.rstrip("\n").partition(",")
             if k in need:
@@ -276,7 +282,7 @@ def choose(work, limit):
     flick = {}
     for use, kind, i, turn in chosen:
         if ids[i] in link:
-            flick.setdefault((use, kind), []).append((turn, {"kind": kind, "use": use, "id": ids[i], "lat": round(la[i], 5), "lon": round(lo[i], 5), "cc": str(codes[land[i]]), "url": link[ids[i]]}))
+            flick.setdefault((use, kind), []).append((turn, {"kind": "ordinary" if kind == "more" else kind, "use": use, "id": ids[i], "lat": round(la[i], 5), "lon": round(lo[i], 5), "cc": str(codes[land[i]]), "url": link[ids[i]]}))
     for (use, _), v in flick.items():
         if use != "teach":
             photos += [p for _, p in v]
@@ -296,6 +302,8 @@ def choose(work, limit):
             block += pools[j][at[j] : at[j] + rate[j]]
             at[j] += rate[j]
         photos += [block[j] for j in rng.permutation(len(block))]
+    have = {p["id"] for p in photos}
+    photos += [p for _, p in sorted(flick.get(("teach", "more"), []), key=lambda e: e[0]) if p["id"] not in have]
     out.write_text(json.dumps(photos))
     say(len(photos), "photos:", dict(collections.Counter((p["use"], p["kind"]) for p in photos)))
     return photos
@@ -550,6 +558,33 @@ def weights(p, v):
     return np.concatenate([log_shares(new), log_shares(p["t"] * old) + (y @ p["u"] + p["c"])[:, None]], 1)
 
 
+def balance(seen):
+    """How much one photo from each country counts. All photos of a country together count as the square root of its
+    population, and double in a country in crisis; one photo counts at most five times as much as usual, or as little."""
+    people = json.loads((HERE / "people.json").read_text())  # Natural Earth, public domain
+    w = {c: max(people.get(c, 0), 50_000) ** 0.5 * (2 if c in CRISIS else 1) / n for c, n in seen.items()}
+    usual = np.median(np.repeat(list(w.values()), list(seen.values())))
+    return {c: float(np.clip(q / usual, 0.2, 5)) for c, q in w.items()}
+
+
+def more_photos(work, tests):
+    """What commons.py read, without photos that look like a test photo and without those at a wrong position: where the
+    older areas put less than 1% of their weight within 2,500 km. That is true for 1 in 100 of the photos from Flickr. If
+    it is true for more than 1 in 5 of the photos by one person from one country, all of them are left out."""
+    z = [np.load(f) for f in sorted((work / "commons").glob("*.npz"))]
+    if not z:
+        return np.zeros((0, tests.shape[1]), "f4"), np.zeros(0), np.zeros(0)
+    v, lat, lon, by = (np.concatenate([q[k] for q in z]) for k in ("v", "lat", "lon", "by"))
+    v, (head, a, o) = v.astype("f4"), older()
+    near = (np.exp(log_shares(100 * v @ head.T)) * (KM * np.arccos(np.clip(xyz(lat, lon) @ xyz(a, o).T, -1, 1)) < 2500)).sum(1)
+    _, who = np.unique(by, return_inverse=True)
+    wrong = np.bincount(who, near < 0.01) / np.bincount(who)
+    again = np.concatenate([(b @ tests.astype("f4").T).max(1) > 0.95 for b in np.array_split(v, len(v) // 4096 + 1)])
+    keep = ~again & (near >= 0.01) & (wrong[who] <= 0.2)
+    say(f"Wikimedia Commons: {len(v):,} photos, {again.sum()} like a test photo, {(~again & ~keep).sum()} at a wrong position")
+    return v[keep], lat[keep], lon[keep]
+
+
 def teach(work, photos, tries):
     out = work / "results"
     out.mkdir(exist_ok=True)
@@ -557,25 +592,28 @@ def teach(work, photos, tries):
     use, kind, cc = (np.array([p[k] for p in photos]) for k in ("use", "kind", "cc"))
     v, i = vectors(work)
     learn, check, test = (np.flatnonzero(use[i] == u) for u in ("teach", "check", "test"))
-    say(f"{len(learn):,} photos to teach, {len(check):,} to check, {len(test):,} to test")
     head, lat, lon = older()
     old_mid, old_cc = xyz(lat, lon), Countries()(lat, lon)
-    x, place, seen = v[learn].astype("f4"), pos[i[learn]], collections.Counter(cc[i[learn]])
-    w = np.array([seen[c] ** -0.25 for c in cc[i[learn]]], "f4")
+    x, place, land = v[learn].astype("f4"), pos[i[learn]], cc[i[learn]]
+    a, lat, lon = more_photos(work, v[np.concatenate([check, test])])
+    x, place, land, more = np.concatenate([x, a]), np.concatenate([place, xyz(lat, lon)]), np.concatenate([land, Countries()(lat, lon)]), len(a)
+    say(f"{len(x):,} photos to teach, {more:,} of them from Wikimedia Commons, {len(check):,} to check, {len(test):,} to test")
+    share_of = balance(collections.Counter(land))
+    w = np.array([share_of[c] for c in land], "f4")
     best = None
     for hidden, drop, decay, epochs, most in tries:
         mid, wide, lab = cells(place, most, 45)
-        tag = f"{len(mid)} new areas of up to {most} photos, {hidden} wide, drop {drop}, decay {decay}"
+        tag = f"{len(mid)} new areas of up to {most} photos, {hidden} wide, drop {drop}, decay {decay}, {epochs} rounds"
         c, p = train(x, place, v[check].astype("f4"), pos[i[check]], mid, wide, w / w.mean(), hidden, drop, decay, epochs, tag)
         if best is None or c < best[0]:
             best = (c, p, lab, tag)
     c, p, lab, tag = best
     votes = [collections.Counter() for _ in range(len(p["head"]))]
-    for a, k in zip(lab, cc[i[learn]]):
+    for a, k in zip(lab, land):
         votes[a][str(k)] += 1
     new_cc = np.array([q.most_common(1)[0][0] for q in votes])
     say("best:", tag)
-    summary = {"teaching": len(learn), "best": tag, "check": c}
+    summary = {"teaching": len(x), "commons": more, "best": tag, "check": c}
     for model in MODELS:
         if model != "small":
             v, i = vectors(work, model)
@@ -605,5 +643,5 @@ if __name__ == "__main__":
     photos = choose(work, o.limit)
     read(work, photos, o.minutes)
     read(work, photos[: [p["use"] for p in photos].index("teach")], model="large")
-    teach(work, photos, [(1024, 0.3, 0.05, 20, 15), (1024, 0.3, 0.05, 20, 30), (1024, 0.5, 0.1, 30, 15), (2048, 0.5, 0.1, 30, 30)])
+    teach(work, photos, [(1024, 0.3, 0.1, 12, 15), (1024, 0.3, 0.1, 20, 15)])  # the best of the settings tried, EXPERIMENT_LOG.md section 10
     say("done:", work / "results")

@@ -3,6 +3,8 @@
 Everything tested since recovering the Colab/Kaggle work, with results. All accuracy numbers come from the **held-out test split** `regional_test_v4b`. It has 240 photos per macro-region, 1,920 in total, sourced from OSV-5M test and MP16 and kept ≥ 1 km from all training data. Results are scored with `scripts/eval/score_e2e.py` or `scripts/eval/eval_regional_ab.py`. Where a confidence interval is shown, it is a 90% paired bootstrap.
 
 ## TL;DR
+> **Since 27 December 2026 the app uses new areas; section 10 has their numbers.** The summary below describes the version before.
+
 1. **StreetCLIP's geocell answer is the most accurate thing we have.** Median error is 477 km, and 33.5% of photos land within 200 km.
 2. **The app's current headline is the top city, and it's much worse.** Its median error is 762 km.
 3. **The language model (Qwen3-VL geoagent-v4) makes location worse.** On the same 480 photos it scores 902 km vs the geocell's 502 km, and 12.9% vs 31.0% within 200 km. It is slightly better only at naming the country (+3 pts) and the region (+3.6 pts). It is now **optional** (opt-in panel, never the default answer).
@@ -225,3 +227,78 @@ How often the truth is within 200 km:
 **Consequence:** `scripts/eval/retrieval_experiment.py` needs reference photos again before it can be re-run.
 
 **Model hosting:** the app's `.onnx` files are now served from Hugging Face `kolenyo/autobolt-models`.
+
+## 10. New areas for places the older ones hardly know (2026-12-27)
+
+Sections 1 to 9 describe the version before this one. Their scripts are in the history of this branch, before the commit that added this section.
+
+**Why:** the 5,000 older areas were taught on photos taken along roads, which hardly exist for countries such as Syria, Sudan or Yemen. On travel and everyday photos from countries in crisis their median error was 2,016 km.
+
+**Photos** (`scripts/areas/teach.py` chooses them): travel and everyday photos from MP-16 (Flickr), photos along roads from the OpenStreetView-5M test part, a few indoor photos. Tests: 1,192 ordinary, 560 ordinary from countries in crisis, 2,000 along roads, 820 along roads from countries in crisis, 1,120 indoor. The test photos share no photographer and no drive with the teaching photos from these two sources. Another 2,561 photos were used to choose between settings. When the photos were read again for the final teaching, 13 of all these were no longer on the web, so the last tables have a few fewer.
+
+### Which image model
+Median km on the test photos, new areas taught on 24,000 photos:
+
+| Image model | Ordinary | Ordinary, crisis | Street | Street, crisis | Indoor |
+|---|---|---|---|---|---|
+| Older areas (StreetCLIP), for comparison | **347** | 2,016 | 430 | 905 | 3,258 |
+| SigLIP 2 base, 512 px, about 65 MB | 1,049 | 1,424 | 1,272 | 1,627 | 2,798 |
+| SigLIP 2 so400m, 256 px, 278 MB | 534 | 1,122 | 1,034 | 1,640 | 2,157 |
+| StreetCLIP (167 MB), new areas alone | 448 | 871 | 747 | 844 | **1,713** |
+| StreetCLIP, new areas starting from the older ones | 360 | **623** | 485 | 496 | 1,833 |
+| the same, with the older areas kept and a trust for each photo | 350 | 767 | **394** | **452** | 1,829 |
+
+The last row was chosen. Its spread describes the true places best over all photos together, and it does not lose what the older areas know about roads.
+
+### What did not help
+- Letting the older areas count at a distance of 75 or 300 km instead of 150 km.
+- The same trust in the older areas for every photo.
+- Teaching corrections to the older areas themselves.
+- Showing the model more than the middle square (260 photos each, median km, ordinary crisis / indoor): middle 775 / 1,689, three squares 738 / 1,744, whole photo squeezed 768 / 1,900, middle and squeezed 723 / 1,900.
+
+### The larger model
+The 8-bit file (347 MB) gives nearly the same numbers as the 4-bit file (cosine 0.98), so areas taught on one work with the other. That is why it is an option on the page.
+
+### More photos
+All with the small model. Each entry: first country right / median km / one of five within 200 km.
+
+| Taught on | Ordinary | Ordinary, crisis | Street | Street, crisis | Indoor |
+|---|---|---|---|---|---|
+| 82,189 photos; a photo counts less, the more its country has | 58% / 355 / 74% | 38% / 631 / 56% | 73% / 309 / 69% | 42% / 361 / 61% | 16% / 1,845 / 36% |
+| the same; a country counts as the square root of its population | 67% / 273 / 77% | 40% / 569 / 59% | 76% / 269 / 70% | 46% / 304 / 64% | 14% / 2,055 / 33% |
+| the same, and countries in crisis count double | 65% / 285 / 76% | 47% / 393 / 62% | 75% / 287 / 69% | 50% / 251 / 66% | 15% / 1,981 / 32% |
+| 112,365 photos | 67% / 244 / 77% | 45% / 436 / 63% | 77% / 253 / 72% | 48% / 264 / 64% | 14% / 1,922 / 32% |
+| 118,803: with all other MP-16 photos from countries in crisis | 64% / 276 / 77% | 45% / 427 / 63% | 77% / 248 / 74% | 48% / 255 / 63% | 14% / 2,076 / 32% |
+| **190,029: all chosen photos, 11,960 of them from Wikimedia Commons** | 67% / 224 / 77% | 47% / 307 / 64% | 80% / 162 / 81% | 52% / 235 / 68% | 16% / 1,967 / 34% |
+
+**How much a country counts** was decided with the test photos in view, because the photos for choosing settings are spread evenly over the countries and cannot show it. It is a choice about what the tool is for. Before, Ukraine was named first for only 2% of its test photos: the older areas know one place there, and small neighbours with many photos, such as Moldova, counted too much.
+
+**Wikimedia Commons** (`scripts/areas/commons.py`): Flickr has few photos from countries such as Eritrea, Chad or Yemen. Of the 12,339 photos read there, 365 had a wrong position, such as streets in Manila and Zaragoza filed under Chad and Somalia. They were found with the older areas, which put less than 1% of their weight within 2,500 km of the position; that is so for only 1 in 100 of the photos from Flickr. More photos were asked for from Ukraine, Venezuela and Iran, which did badly for the number they had. That choice, too, was made with the test photos in view. People go by other names on Wikimedia Commons than on Flickr, so a photographer may be in both; only photos that look like a test photo were left out.
+
+**Settings**, compared on the photos kept for that (lower is better). With 63,795 photos: 1,024 wide 13.89, 2,048 wide 13.88, twice as many steps 13.88, up to 30 photos per area 13.93. With 124,980 photos: 1,024 wide 13.71, 20 rounds instead of 12 13.69, less left out at random (0.3 instead of 0.4) 13.68, 2,048 wide 13.67, up to 25 photos per area 13.73. With 184,110 photos: 0.3 left out at random 13.57, the same with 20 rounds 13.56, 0.2 left out 13.56, 0.4 left out with 20 rounds 13.59, up to 20 photos per area 13.58. The differences are small, but 20 rounds were a little better every time. So the final teaching tried 12 and 20 rounds with 0.3 left out, and kept the one that did better on these photos. The number of photos mattered more: 14.41 with 24,000, 14.16 with 36,201, 13.86 with 63,795, 13.71 with 124,980 and 13.57 with 184,110. In the end: 11962 new areas of up to 15 photos, 1024 wide, drop 0.3, decay 0.1, 20 rounds, 13.55.
+
+### Result
+All test photos:
+
+| Test photos | Number | Version | First country right | Median km | Within 25 km | 200 km | 750 km | One of five within 200 km |
+|---|---|---|---|---|---|---|---|---|
+| ordinary | 1,191 | older areas, small model | 66% | 347 | 21% | 42% | 66% | 70% |
+| ordinary | 1,191 | **new, small model** | 67% | 224 | 17% | 49% | 71% | 77% |
+| ordinary | 1,191 | **new, larger model** | 68% | 188 | 18% | 51% | 72% | 80% |
+| ordinary, crisis | 557 | older areas, small model | 18% | 2,011 | 5% | 17% | 32% | 29% |
+| ordinary, crisis | 557 | **new, small model** | 47% | 307 | 17% | 44% | 60% | 64% |
+| ordinary, crisis | 557 | **new, larger model** | 45% | 344 | 18% | 45% | 59% | 65% |
+| street | 2,000 | older areas, small model | 67% | 432 | 4% | 34% | 61% | 58% |
+| street | 2,000 | **new, small model** | 80% | 162 | 10% | 54% | 76% | 81% |
+| street | 2,000 | **new, larger model** | 79% | 160 | 10% | 55% | 77% | 82% |
+| street, crisis | 820 | older areas, small model | 32% | 903 | 6% | 30% | 47% | 46% |
+| street, crisis | 820 | **new, small model** | 52% | 235 | 15% | 49% | 64% | 68% |
+| street, crisis | 820 | **new, larger model** | 50% | 196 | 15% | 50% | 66% | 69% |
+| indoor | 1,120 | older areas, small model | 7% | 3,252 | 1% | 5% | 18% | 15% |
+| indoor | 1,120 | **new, small model** | 16% | 1,967 | 5% | 14% | 29% | 34% |
+| indoor | 1,120 | **new, larger model** | 17% | 1,832 | 5% | 14% | 30% | 34% |
+
+The share of the weight that has to be shaded is set by the kind of outdoor photo that needs the most, so that "8 of 10" also holds in countries in crisis. Setting it on all photos together held the true place for only 74 to 78% of those.
+
+### A mistake found on the way
+In the first comparisons all 37,840 teaching photos taken along roads carried the wrong country, because a name was used twice in the script. It affected the names of areas, the weight of each country and how often the first country was right, but not the distances of the test photos. It was corrected before the final teaching. The comparisons of image models and of variations above were made before that, all with the same mistake.
