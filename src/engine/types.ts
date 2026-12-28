@@ -28,6 +28,9 @@ export interface Analysis extends Leads {
   backend: ActiveBackend;
   ms: number;
   parts: number;
+  /** Only in the example, to record it. */
+  key?: string;
+  picture?: Float32Array;
 }
 
 export interface LabelResult {

@@ -117,7 +117,10 @@ export function Adjust(p: Props) {
 
       <details className="fsec">
         <summary className="fsec-h">Model on this device</summary>
-        <p className="hint">Runs on {p.backend === 'webgpu' ? 'the graphics card' : 'the processor, because this browser gives no access to the graphics card'}.</p>
+        <p className="hint">
+          {p.backend === 'unknown' ? 'Not downloaded: what it made of the example’s photo is recorded.'
+            : `Runs on ${p.backend === 'webgpu' ? 'the graphics card' : 'the processor, because this browser gives no access to the graphics card'}.`}
+        </p>
         <label className="chk" style={{ marginTop: 8 }}>
           <input type="checkbox" checked={p.size === 'large'} disabled={p.busy} onChange={(e) => p.onSize(e.target.checked ? 'large' : 'small')} />
           Use the larger model

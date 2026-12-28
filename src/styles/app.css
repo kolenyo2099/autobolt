@@ -147,6 +147,7 @@ textarea{font:inherit;font-size:13px;line-height:1.45;border:1px solid var(--lin
 .sample img{grid-row:span 2;width:72px;height:72px;object-fit:cover;border-radius:3px}
 .sample strong{margin-top:0;font-size:15px;align-self:end}
 .sample span{font-size:13px;color:var(--muted);align-self:start}
+.sample.own{cursor:default}.sample.own:hover{border-color:var(--line)}.sample.own .row{grid-column:1/-1;margin:8px 0 4px}.sample.own .row~span{grid-column:1/-1}
 .about{margin-top:28px;border-top:1px solid var(--line);padding-top:12px;max-width:72ch}
 .about summary{cursor:pointer;font-weight:650;font-size:14px}
 .about p,.about li{font-size:13.5px;color:var(--ink-2)}

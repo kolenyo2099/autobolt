@@ -49,3 +49,17 @@ pnpm build        # writes the site to ../autobolt (do not commit dist/)
 ```
 
 `eval.html` and `src/evalHarness.ts` are a dev-only harness that runs the app's pipeline over the test split in `data/eval_v4b/` and saves results for `scripts/eval/score_e2e.py`. They are not part of the build. The Python scripts in `scripts/` rebuild the quantized models, the geocell head and the label embeddings; see each script's header.
+
+## The example
+
+"Learn it step by step" opens `../learn/?autobolt`, which shows this page with `?learn` and leads through one photo: the damaged children's dental clinic in Chernihiv, Ukraine, taken on 3 April 2022. It is [Зруйнована дитяча поліклініка у Чернігові](https://commons.wikimedia.org/wiki/File:%D0%97%D1%80%D1%83%D0%B9%D0%BD%D0%BE%D0%B2%D0%B0%D0%BD%D0%B0_%D0%B4%D0%B8%D1%82%D1%8F%D1%87%D0%B0_%D0%BF%D0%BE%D0%BB%D1%96%D0%BA%D0%BB%D1%96%D0%BD%D1%96%D0%BA%D0%B0_%D1%83_%D0%A7%D0%B5%D1%80%D0%BD%D1%96%D0%B3%D0%BE%D0%B2%D1%96.jpg) by Star61, CC BY-SA 4.0, made smaller. The photo itself is in the toolkit (`tools/jepajepa/samples/chernihiv-dental-1.jpg`); `public/samples/clinic.jpg` is the small picture on the first page.
+
+Nobody has to download the model for the example. `public/samples/known.json` holds what the small model made of this photo: the numbers it turned 22 parts of it into, and its answer to the two lines "Ukraine" and "Kazakhstan". Nothing in it is edited. It is used only with `?learn`, and only for exactly this photo, these parts and these lines; everything else goes to the model as usual. The areas, places and countries are worked out from these numbers in the page, so they follow when the areas change.
+
+Record it again when the model changes, with the built page on a local server:
+
+```bash
+node scripts/record_example.cjs <the photo in the toolkit> http://localhost:4173/
+```
+
+The steps are in the toolkit, in `tools/learn/steps/autobolt.js`. They read the numbers in their texts from this page.

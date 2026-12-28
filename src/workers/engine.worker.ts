@@ -6,6 +6,7 @@ import { decodeLand, density, rankSquares, searchArea, topPlaces } from '../engi
 import { cellWeights, countryShares, namePlace, readAreas, reweight, unit, type Areas, type Town } from '../engine/locate';
 import type { ActiveBackend, Analysis, LabelResult, Leads, LoadProgress, ModelSize } from '../engine/types';
 import type { Weights } from '../engine/client';
+import { numbers, wordKey, type Known } from '../engine/example';
 import { CLUE_FACTOR, MODEL, WORD_MODEL } from '../engine/models';
 
 const CACHE = 'autobolt-v3';
@@ -21,11 +22,14 @@ let land: Uint8Array | null = null;
 let towns: Town[] = [];
 let vision: ort.InferenceSession | null = null;
 let size: ModelSize | null = null; // of the model in use
+let chosen: ModelSize = 'small';
 let wordModel: { text: ort.InferenceSession; words: PreTrainedTokenizer } | null = null;
 let backend: ActiveBackend = 'unknown';
 let lastPicture: Float32Array | null = null;
 let lastWeights: Float32Array | null = null;
 let lastSize: ModelSize = 'small'; // of the model that read the photo
+let lastKey = '';
+let known: Known | null = null; // only in the example
 
 const tell = (progress: LoadProgress) => self.postMessage({ type: 'progress', progress });
 
@@ -79,7 +83,7 @@ async function session(bytes: ArrayBuffer): Promise<ort.InferenceSession> {
   return ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], logSeverityLevel: 3 });
 }
 
-async function load(url: string, wanted: ModelSize) {
+async function load(url: string, wanted: ModelSize, learn: boolean) {
   base = url;
   if (!areas) {
     const [a, p, l, t] = await Promise.all([
@@ -92,16 +96,23 @@ async function load(url: string, wanted: ModelSize) {
     land = decodeLand(new Uint8Array(l));
     towns = JSON.parse(new TextDecoder().decode(t));
   }
-  if (size !== wanted) {
-    const bytes = await keep(MODEL[wanted].url, 'model', 'Downloading the model');
-    tell({ stage: 'model', message: 'Preparing the model', loadedBytes: 0, totalBytes: 0 });
-    size = null;
-    await vision?.release();
-    vision = await session(bytes);
-    size = wanted;
-  }
+  if (learn) known ??= JSON.parse(new TextDecoder().decode(await keep(file('samples/known.json'), 'data', 'Loading the example', true))) as Known;
+  chosen = wanted;
+  if (!known) await loadModel();
   tell({ stage: 'ready', message: 'Ready', loadedBytes: 1, totalBytes: 1 });
   return { backend, names: areas.names };
+}
+
+async function loadModel() {
+  if (size === chosen) return;
+  const wanted = chosen;
+  const bytes = await keep(MODEL[wanted].url, 'model', 'Downloading the model');
+  tell({ stage: 'model', message: 'Preparing the model', loadedBytes: 0, totalBytes: 0 });
+  size = null;
+  await vision?.release();
+  vision = await session(bytes);
+  size = wanted;
+  tell({ stage: 'ready', message: 'Ready', loadedBytes: 1, totalBytes: 1 });
 }
 
 async function embed(s: ort.InferenceSession, parts: Float32Array[]): Promise<Float32Array> {
@@ -135,19 +146,25 @@ function leads(weights: Weights): Leads {
   };
 }
 
-async function analyze(parts: Float32Array[], weights: Weights): Promise<Analysis> {
-  if (!vision || !areas || !size) throw new Error('The model is not loaded yet');
+async function analyze(parts: Float32Array[], weights: Weights, key: string): Promise<Analysis> {
+  const wanted = chosen;
+  const kept = wanted === 'small' && known?.parts[key];
+  if (!kept) await loadModel();
+  if (!areas || (!kept && !vision)) throw new Error('The model is not loaded yet');
   const t = performance.now();
-  lastPicture = await embed(vision, parts);
+  lastPicture = kept ? numbers(kept) : await embed(vision!, parts);
   lastWeights = cellWeights(lastPicture, areas);
-  lastSize = size;
-  return { ...leads(weights), backend, ms: performance.now() - t, parts: parts.length };
+  lastSize = wanted;
+  lastKey = key;
+  return { ...leads(weights), backend, ms: performance.now() - t, parts: parts.length, ...(known && { key, picture: lastPicture }) };
 }
 
 /** "Compare the photo with your own words": the other half of the model reads each line. Loaded only when used. */
 async function labels(lines: string[], asPlaces: boolean): Promise<LabelResult> {
   const picture = lastPicture;
   if (!picture) throw new Error('No photo has been read yet');
+  const kept = lastSize === 'small' && known?.words[wordKey(lastKey, lines, asPlaces)];
+  if (kept) return kept;
   if (!wordModel) {
     const [text, words, setup] = [
       await keep(WORD_MODEL.url, 'labels', 'Downloading the word model'),
@@ -181,8 +198,8 @@ async function labels(lines: string[], asPlaces: boolean): Promise<LabelResult> 
 self.onmessage = async ({ data }: MessageEvent) => {
   try {
     const result =
-      data.type === 'load' ? await load(data.base, data.size)
-      : data.type === 'analyze' ? await analyze(data.parts, data.weights)
+      data.type === 'load' ? await load(data.base, data.size, data.learn)
+      : data.type === 'analyze' ? await analyze(data.parts, data.weights, data.key)
       : data.type === 'again' ? leads(data.weights)
       : data.type === 'labels' ? await labels(data.labels, data.asPlaces)
       : data.type === 'forget' && 'caches' in self ? void (await Promise.all((await caches.keys()).filter((k) => k.startsWith('autobolt-')).map((k) => caches.delete(k))))

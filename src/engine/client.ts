@@ -1,3 +1,4 @@
+import { LEARN } from './example';
 import type { ActiveBackend, Analysis, LabelResult, Leads, LoadProgress, ModelSize } from './types';
 
 /** Talks to the worker that holds the models. */
@@ -29,12 +30,12 @@ export class Engine {
   }
 
   load(size: ModelSize): Promise<{ backend: ActiveBackend; names: Record<string, string> }> {
-    return this.call({ type: 'load', size, base: new URL('./', window.location.href).href });
+    return this.call({ type: 'load', size, base: new URL('./', window.location.href).href, learn: LEARN });
   }
 
   /** `factors` holds countries whose weight is changed; the rest count fully unless `others` says otherwise. */
-  analyze(parts: Float32Array[], weights: Weights): Promise<Analysis> {
-    return this.call({ type: 'analyze', parts, weights }, parts.map((p) => p.buffer));
+  analyze(parts: Float32Array[], weights: Weights, key: string): Promise<Analysis> {
+    return this.call({ type: 'analyze', parts, weights, key }, parts.map((p) => p.buffer));
   }
 
   /** The same photo with other country weights; takes no new look at the photo. */

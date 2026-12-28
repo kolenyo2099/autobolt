@@ -49,6 +49,16 @@ export function Start({ onOpen, error }: Props) {
           <About />
         </div>
         <div className="imp-side">
+          <p className="eyebrow">Or start with an example</p>
+          <div className="sample own">
+            <img src="samples/clinic.jpg" alt="" />
+            <strong>A damaged children’s clinic</strong>
+            <span>Where was it? Find out from what the tool says, and from the writing in the photo.</span>
+            <div className="row"><a className="btn pri" href="../learn/?autobolt" target="_top">Learn it step by step</a></div>
+            <span>
+              Photo: <a href="https://commons.wikimedia.org/wiki/File:%D0%97%D1%80%D1%83%D0%B9%D0%BD%D0%BE%D0%B2%D0%B0%D0%BD%D0%B0_%D0%B4%D0%B8%D1%82%D1%8F%D1%87%D0%B0_%D0%BF%D0%BE%D0%BB%D1%96%D0%BA%D0%BB%D1%96%D0%BD%D1%96%D0%BA%D0%B0_%D1%83_%D0%A7%D0%B5%D1%80%D0%BD%D1%96%D0%B3%D0%BE%D0%B2%D1%96.jpg" target="_blank" rel="noopener">Star61</a>, CC BY-SA 4.0, made smaller
+            </span>
+          </div>
           <p className="eyebrow">Or try one of these</p>
           {samples.map((s) => (
             <button key={s.id} type="button" className="sample" onClick={() => void fetch(s.url).then((r) => r.blob()).then((b) => onOpen(b, s.title))}>

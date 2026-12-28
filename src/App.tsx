@@ -4,6 +4,7 @@ import { PhotoStage } from './components/PhotoStage';
 import { Results } from './components/Results';
 import { Start } from './components/Start';
 import { Engine, type Weights } from './engine/client';
+import { LEARN, partKey, printOf } from './engine/example';
 import { readExif } from './engine/exif';
 import type { Town } from './engine/locate';
 import { mirror, partsOf } from './engine/preprocess';
@@ -17,6 +18,8 @@ export interface Photo {
   bitmap: ImageBitmap;
   mirrored: ImageBitmap | null;
   exif: ExifMetadata | null;
+  /** Start of its SHA-256, only in the example. */
+  print: string;
 }
 
 const MIDDLE: RoiRect = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 };
@@ -25,6 +28,7 @@ const mb = (bytes: number) => `${Math.round(bytes / 1e6)}`;
 
 const SIZE_KEY = 'autobolt.model';
 function savedSize(): ModelSize {
+  if (LEARN) return 'small'; // the example leaves people's own choice alone
   try {
     return localStorage.getItem(SIZE_KEY) === 'large' ? 'large' : 'small';
   } catch {
@@ -75,7 +79,7 @@ export function App() {
       setNames(r.names);
       setModel('ready');
       try {
-        localStorage.setItem(SIZE_KEY, wanted);
+        if (!LEARN) localStorage.setItem(SIZE_KEY, wanted);
       } catch {
         // the choice then lasts until the page is closed
       }
@@ -103,7 +107,7 @@ export function App() {
     const timer = setTimeout(async () => {
       try {
         let used = latest.current;
-        const r = await engine.current!.analyze(partsOf(bitmap, framing, box), used);
+        const r = await engine.current!.analyze(partsOf(bitmap, framing, box), used, partKey(photo!.print, framing, box, isMirrored));
         let now: Leads = r;
         // a country or clue may have been set while the photo was being read
         while (id === run.current && used !== latest.current) now = await engine.current!.again((used = latest.current));
@@ -137,12 +141,13 @@ export function App() {
         return;
       }
       const exif = await readExif(file);
+      const print = LEARN ? await printOf(file) : '';
       run.current++;
       setPhoto((old) => {
         if (old) URL.revokeObjectURL(old.url);
         old?.bitmap.close();
         old?.mirrored?.close();
-        return { url: URL.createObjectURL(file), name, bitmap: bmp, mirrored: null, exif };
+        return { url: URL.createObjectURL(file), name, bitmap: bmp, mirrored: null, exif, print };
       });
       setMirrored(false);
       setFraming('middle');
@@ -186,10 +191,8 @@ export function App() {
   const download = progress?.stage === 'model' && !progress.cached && progress.totalBytes > 0 ? progress : null;
   const status =
     model === 'error' ? null
-    : model !== 'ready'
-      ? download
-        ? `Downloading the model, ${mb(download.loadedBytes)} of ${mb(download.totalBytes)} MB. This happens once; the browser keeps a copy.`
-        : `${progress?.message ?? 'Starting'} …`
+    : download && (model !== 'ready' || reading) ? `Downloading the model, ${mb(download.loadedBytes)} of ${mb(download.totalBytes)} MB. This happens once; the browser keeps a copy.`
+    : model !== 'ready' ? `${progress?.message ?? 'Starting'} …`
       : reading ? `Reading the photo …${backend === 'wasm' ? ' This browser has no access to the graphics card, so it can take up to a minute.' : ''}`
       : null;
 
