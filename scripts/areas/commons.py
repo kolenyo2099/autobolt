@@ -38,6 +38,7 @@ API = "https://commons.wikimedia.org/w/api.php"
 ASK = dict(action="query", format="json", formatversion=2, maxlag=5, prop="imageinfo", iiprop="url|mime|size|user|extmetadata", iiextmetadatafilter="Credit|Artist", iiurlwidth=500)
 # photos wanted from each country, with those teach.py has; more from three that did badly for the number they had
 WANT = collections.defaultdict(lambda: 1200, UA=5000, VE=3000, IR=2200)
+EXAMPLE = 139283178, 139282083, 139362821  # the photo of the step-by-step example, and two others of the same clinic: never taught
 SKIP = re.compile(r"flickr|ISS\d|STS\d|view of earth|\bNASA\b|satellit|sentinel|landsat|copernicus|\bmaps?\b|карта|\blogo\b|\bstamp\b|\bflag of|coat of arms|\bherb\b|aerial|vue a[ée]rienne|manuscript|painting", re.I)
 OUTDOORS = [
     "a photo of a street", "a photo of buildings from outside", "a photo of a landscape", "a photo of a village",
@@ -99,7 +100,7 @@ def main(work, hours):
     page, lat, lon, cc = pages(work)
     where, rng = {int(p): i for i, p in enumerate(page)}, np.random.default_rng(T.SEED)
     have = collections.Counter(p["cc"] for p in json.loads((work / "photos.json").read_text()) if p["use"] == "teach")
-    asked, by = set(), collections.Counter()
+    asked, by = set(EXAMPLE), collections.Counter()
     for f in out.glob("*.npz"):
         z = np.load(f)
         asked.update(z["asked"].tolist())

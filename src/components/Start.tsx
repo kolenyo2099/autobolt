@@ -50,7 +50,7 @@ export function Start({ onOpen, error }: Props) {
         </div>
         <div className="imp-side">
           <p className="eyebrow">Or start with an example</p>
-          <div className="sample own">
+          <div className="story">
             <img src="samples/clinic.jpg" alt="" />
             <strong>A damaged children’s clinic</strong>
             <span>Where was it? Find out from what the tool says, and from the writing in the photo.</span>
