@@ -40,7 +40,7 @@ if (!isMainThread) {
         while (k <= STEPS && ranked.cumulative[s] >= k / STEPS) size[k++] = sum;
       }
       const km = topPlaces(p, areas.cells).map((q) => distanceKm(r.lat, r.lon, q.lat, q.lng));
-      parentPort.postMessage({ at, model, set, group: r.group, half: i % 2, score: massBefore(d, ranked, land, r.lat, r.lon), first: km[0], best: Math.min(...km), country: countryShares(p, areas)[0].code === r.cc, size });
+      parentPort.postMessage({ at, model, set, cc: r.cc, group: r.group, half: i % 2, score: massBefore(d, ranked, land, r.lat, r.lon), first: km[0], best: Math.min(...km), country: countryShares(p, areas)[0].code === r.cc, size });
     }
   }
 } else {
@@ -87,6 +87,10 @@ if (!isMainThread) {
     // for the page's "Where it is weak"
     const rare = Object.entries(header.known ?? {}).filter(([, n]) => n > 0 && n < 100).map(([c]) => header.names[c]).sort();
     const few = rare.length ? `Fewer than 100 of the photos it learned from were taken in each of these ${rare.length} countries and territories, so expect less there: ${rare.join(', ')}.` : '';
+    // how far off the first place is does not depend on the shading, so here both halves count
+    const byCountry = Object.entries(Object.groupBy(photos.filter((p) => p.model === 'small' && p.set.endsWith('-crisis')), (p) => p.cc));
+    const crisis = byCountry.map(([c, ps]) => ({ name: header.names[c], photos: ps.length, country: share(ps, (p) => p.country), median: Math.round(median(ps.map((p) => p.first))), five: share(ps, (p) => p.best <= 200) })).sort((a, b) => a.name.localeCompare(b.name));
+    console.table(crisis);
     const body = new Uint8Array(raw, Math.ceil((4 + len) / 4) * 4);
     const out = new Uint8Array(Math.ceil((4 + text.length) / 4) * 4 + body.length);
     new DataView(out.buffer).setUint32(0, text.length, true);
@@ -94,7 +98,7 @@ if (!isMainThread) {
     out.set(body, out.length - body.length);
     writeFileSync(new URL('public/models/areas.bin', root), out);
     writeFileSync(new URL('public/models/places.bin', root), new Uint8Array(places));
-    writeFileSync(new URL('src/engine/tested.json', root), JSON.stringify({ made: new Date().toISOString().slice(0, 10), few, ...tested }, null, 1) + '\n');
+    writeFileSync(new URL('src/engine/tested.json', root), JSON.stringify({ made: new Date().toISOString().slice(0, 10), few, crisis, ...tested }, null, 1) + '\n');
     console.log(`written: areas.bin ${(out.length / 1e6).toFixed(1)} MB`);
   }
 }
